@@ -106,7 +106,11 @@ jobs:
     strategy:
       matrix:
         runner: ["ubo-pod-pi4", "ubo-pod-pi5", "ubuntu-latest"]
-    runs-on: ${{ matrix.runner }}
+    # The `ubuntu-latest` entry runs on ubuntu-24.04: setup-python has no
+    # PYTHON_VERSION (3.11.9) build for Ubuntu 26.04, which ubuntu-latest moved
+    # to. The entry keeps its name because the `development` ruleset requires
+    # the "Test (ubuntu-latest)" check.
+    runs-on: ${{ matrix.runner == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.runner }}
     environment:
       name: test
       url: https://app.codecov.io/gh/${{ github.repository }}/
