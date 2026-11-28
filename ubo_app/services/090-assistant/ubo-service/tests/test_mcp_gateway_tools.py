@@ -166,15 +166,16 @@ class _LLM(LLMService):
 async def _combined_tool_names(
     on_session_lost: Callable[[], None] = lambda: None,
 ) -> tuple[list[str], tools.CombinedTools]:
-    combined = await asyncio.wait_for(
-        create_combined_tools(
+    # `asyncio.timeout`, not `wait_for`: on Python 3.11 `wait_for` runs the
+    # coroutine in a separate task, and the MCP client's anyio task groups must
+    # be exited (`client.close()`) in the task that entered them.
+    async with asyncio.timeout(TEST_DEADLINE_SECONDS):
+        combined = await create_combined_tools(
             llm_service=_LLM(),
             gateway_url='http://localhost:4322/mcp',
             gateway_token='token',  # noqa: S106
             on_gateway_session_lost=on_session_lost,
-        ),
-        timeout=TEST_DEADLINE_SECONDS,
-    )
+        )
     names = [tool.name for tool in combined.tools_schema.standard_tools]
     return names, combined
 
