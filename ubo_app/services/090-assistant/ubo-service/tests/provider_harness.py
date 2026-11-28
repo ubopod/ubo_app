@@ -381,7 +381,7 @@ LLM_PROVIDERS: tuple[Provider[AssistantLlmName], ...] = (
         'qwen',
         AssistantLlmName.QWEN,
         secret_ids=('qwen_api_key',),
-        model='qwen-turbo',
+        model='qwen3.8-flash',
     ),
     Provider(
         'deepseek',
