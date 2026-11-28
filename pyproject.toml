@@ -35,6 +35,7 @@ dependencies = [
   "python-fake==0.2.0",
   "python-redux==0.25.1",
   "python-strtobool==1.0.3",
+  "pyyaml==6.0.2",
   "pyzbar==0.1.9",
   "quart==0.20.0",
   "rpi-ws281x==5.0.0 ; platform_machine == 'aarch64'",

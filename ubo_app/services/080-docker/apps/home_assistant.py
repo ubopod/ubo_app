@@ -21,6 +21,7 @@ import secrets
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from apps._compose import render_compose
 from apps._port_binding import LOOPBACK_IP
 from apps._registry import COMPOSITIONS_PATH, UBO_NET, ContainerEntry
 from ubo_app.constants import CONFIG_PATH
@@ -56,6 +57,7 @@ from ubo_app.utils.input import ubo_input
 from ubo_app.utils.secrets import read_secret, write_secret
 
 if TYPE_CHECKING:
+    from apps._compose import ComposeValue
     from ubo_app.store.services.docker import DockerServiceState
 
 HOME_ASSISTANT_COMPOSITION_ID = 'home_assistant'
@@ -228,8 +230,7 @@ def _mosquitto_passwd_line(username: str, password: str) -> str:
     encoded_salt = base64.b64encode(salt).decode()
     encoded_digest = base64.b64encode(digest).decode()
     return (
-        f'{username}:$7${_MOSQUITTO_HASH_ITERATIONS}'
-        f'${encoded_salt}${encoded_digest}\n'
+        f'{username}:$7${_MOSQUITTO_HASH_ITERATIONS}${encoded_salt}${encoded_digest}\n'
     )
 
 
@@ -265,43 +266,80 @@ def _write_mosquitto_config() -> None:
     passwd_path.chmod(0o600)
 
 
-def _ha_network_block(*, host_network: bool) -> str:
-    """HA's networking stanza — host stack, or the `ubo_net` bridge.
+def _homeassistant_service(
+    zigbee_device: str | None,
+    *,
+    host_network: bool,
+) -> dict[str, ComposeValue]:
+    """HA's service entry.
 
-    Compose rejects `network_mode` alongside `networks:`, so host mode takes HA
-    off the bus. The `extra_hosts` shim keeps the broker answering to the *same*
-    name either way: on the bus it is the container, on the host stack it is the
-    loopback publish. Both reach the same authenticated listener, so an MQTT
-    integration configured once keeps working across the toggle.
+    Networking is host stack or the `ubo_net` bridge. Compose rejects
+    `network_mode` alongside `networks:` (and `ports:`), so host mode takes HA
+    off the bus and binds 8123 on the host directly. A second `extra_hosts`
+    entry keeps the broker answering to the *same* name either way: on the bus
+    it is the container, on the host stack it is the loopback publish. Both
+    reach the same authenticated listener, so an MQTT integration configured
+    once keeps working across the toggle.
     """
+    extra_hosts: list[ComposeValue] = ['host.docker.internal:host-gateway']
     if host_network:
-        return (
-            '    network_mode: host\n'
-            '    extra_hosts:\n'
-            f'      - "mosquitto:{LOOPBACK_IP}"\n'
-        )
-    return f'    networks:\n      - {UBO_NET}\n'
-
-
-def _ha_ports_block(*, host_network: bool) -> str:
-    """HA's `ports:` block — omitted in host mode, where it isn't allowed."""
+        extra_hosts.append(f'mosquitto:{LOOPBACK_IP}')
+    service: dict[str, ComposeValue] = {
+        'image': HOME_ASSISTANT_IMAGE,
+        'container_name': 'homeassistant',
+        'restart': 'unless-stopped',
+        'environment': {'TZ': _detect_timezone()},
+        'extra_hosts': extra_hosts,
+        'volumes': [
+            f'{HOME_ASSISTANT_DATA_PATH / "config"}:/config',
+            '/etc/localtime:/etc/localtime:ro',
+        ],
+    }
+    if zigbee_device:
+        service['devices'] = [f'{zigbee_device}:{ZIGBEE_CONTAINER_DEVICE}']
     if host_network:
-        return ''
-    return '    ports:\n      - 8123:8123\n'
+        service['network_mode'] = 'host'
+    else:
+        service['ports'] = ['8123:8123']
+        service['networks'] = [UBO_NET]
+    return service
 
 
-def _mosquitto_ports_block(*, expose_to_lan: bool) -> str:
-    """Publish the broker on loopback, or on every interface when asked.
+def _mosquitto_service(*, expose_to_lan: bool) -> dict[str, ComposeValue]:
+    """Build the bundled broker's service entry.
 
+    Its port is published on loopback, or on every interface when asked, using
     Compose's *long* syntax deliberately: `apply_compose_port_binding` rewrites
     short-syntax entries only, so if Home Assistant ever opts into the per-app
     expose-to-LAN toggle, 8123 can move to 0.0.0.0 without dragging the broker
     along. The broker's own exposure is its own decision, made here.
     """
-    block = '    ports:\n      - target: 1883\n        published: 1883\n'
+    port: dict[str, ComposeValue] = {'target': 1883, 'published': 1883}
     if not expose_to_lan:
-        block += f'        host_ip: {LOOPBACK_IP}\n'
-    return block + '        protocol: tcp\n'
+        port['host_ip'] = LOOPBACK_IP
+    port['protocol'] = 'tcp'
+    mosquitto_path = HOME_ASSISTANT_DATA_PATH / 'mosquitto'
+    startup_script = (
+        'mkdir -p /run/mosquitto\n'
+        'chown root:root /run/mosquitto\n'
+        'chmod 755 /run/mosquitto\n'
+        f'cp {_MOSQUITTO_AUTH_SOURCE_PATH} {_MOSQUITTO_AUTH_RUNTIME_PATH}\n'
+        f'chown mosquitto:mosquitto {_MOSQUITTO_AUTH_RUNTIME_PATH}\n'
+        f'chmod 600 {_MOSQUITTO_AUTH_RUNTIME_PATH}\n'
+        'exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf\n'
+    )
+    return {
+        'image': MOSQUITTO_IMAGE,
+        'container_name': 'mosquitto',
+        'restart': 'unless-stopped',
+        'command': ['/bin/sh', '-ec', startup_script],
+        'volumes': [
+            f'{mosquitto_path / "config"}:/mosquitto/config',
+            f'{mosquitto_path / "data"}:/mosquitto/data',
+        ],
+        'ports': [port],
+        'networks': [UBO_NET],
+    }
 
 
 def _write_home_assistant_compose(
@@ -331,56 +369,17 @@ def _write_home_assistant_compose(
     reaching the broker through the loopback publish instead — under the same
     name, via `extra_hosts`.
     """
-    config_path = HOME_ASSISTANT_DATA_PATH / 'config'
-    mosquitto_path = HOME_ASSISTANT_DATA_PATH / 'mosquitto'
-    timezone = _detect_timezone()
-    devices_block = (
-        f'    devices:\n      - {zigbee_device}:{ZIGBEE_CONTAINER_DEVICE}\n'
-        if zigbee_device
-        else ''
-    )
-    compose_content = (
-        'services:\n'
-        '  homeassistant:\n'
-        f'    image: {HOME_ASSISTANT_IMAGE}\n'
-        '    container_name: homeassistant\n'
-        '    restart: unless-stopped\n'
-        '    environment:\n'
-        f'      - TZ={timezone}\n'
-        '    extra_hosts:\n'
-        '      - host.docker.internal:host-gateway\n'
-        '    volumes:\n'
-        f'      - {config_path}:/config\n'
-        '      - /etc/localtime:/etc/localtime:ro\n'
-        f'{devices_block}'
-        f'{_ha_ports_block(host_network=host_network)}'
-        f'{_ha_network_block(host_network=host_network)}'
-        '  mosquitto:\n'
-        f'    image: {MOSQUITTO_IMAGE}\n'
-        '    container_name: mosquitto\n'
-        '    restart: unless-stopped\n'
-        '    command:\n'
-        '      - /bin/sh\n'
-        '      - -ec\n'
-        '      - |\n'
-        '        mkdir -p /run/mosquitto\n'
-        '        chown root:root /run/mosquitto\n'
-        '        chmod 755 /run/mosquitto\n'
-        f'        cp {_MOSQUITTO_AUTH_SOURCE_PATH} '
-        f'{_MOSQUITTO_AUTH_RUNTIME_PATH}\n'
-        f'        chown mosquitto:mosquitto {_MOSQUITTO_AUTH_RUNTIME_PATH}\n'
-        f'        chmod 600 {_MOSQUITTO_AUTH_RUNTIME_PATH}\n'
-        '        exec /usr/sbin/mosquitto '
-        '-c /mosquitto/config/mosquitto.conf\n'
-        '    volumes:\n'
-        f'      - {mosquitto_path / "config"}:/mosquitto/config\n'
-        f'      - {mosquitto_path / "data"}:/mosquitto/data\n'
-        f'{_mosquitto_ports_block(expose_to_lan=broker_expose_to_lan)}'
-        '    networks:\n'
-        f'      - {UBO_NET}\n'
-        f'networks:\n  {UBO_NET}:\n    external: true\n'
-    )
-    (composition_path / 'docker-compose.yml').write_text(compose_content)
+    compose: dict[str, ComposeValue] = {
+        'services': {
+            'homeassistant': _homeassistant_service(
+                zigbee_device,
+                host_network=host_network,
+            ),
+            'mosquitto': _mosquitto_service(expose_to_lan=broker_expose_to_lan),
+        },
+        'networks': {UBO_NET: {'external': True}},
+    }
+    (composition_path / 'docker-compose.yml').write_text(render_compose(compose))
 
 
 def _write_home_assistant_metadata(composition_path: Path) -> None:
