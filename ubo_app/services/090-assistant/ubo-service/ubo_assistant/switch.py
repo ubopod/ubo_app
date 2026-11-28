@@ -491,6 +491,10 @@ class UboSwitchMixin(Generic[T]):
             gateway_url=gateway_url,
             gateway_token=gateway_token,
             device_commands=self._device_commands,
+            # The gateway ends every session when it restarts, and the tool
+            # names it serves can change with the enabled set, so a dead
+            # session needs a full re-registration rather than a retry.
+            on_gateway_session_lost=self._refresh_active_llm_tools,
         )
         logger.info(
             'Combined tools ready {extra}',
