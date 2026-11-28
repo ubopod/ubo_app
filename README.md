@@ -427,7 +427,10 @@ This is a shortcut for running the following commands:
 ```bash
 uv run poe proto:generate # generate the protobuf files based on the actions/events defined in python files
 uv run poe proto:compile  # compile the protobuf files to python files
+uv run poe proto:lvgl:generate # check the LVGL client's oneof tags and regenerate its nanopb C files
 ```
+
+The last step needs the nanopb git submodule (see [LVGL GUI client and ESP32 satellite firmware](#lvgl-gui-client-and-esp32-satellite-firmware)). If you don't work on the LVGL client, skip the submodules and run only the first two commands. If you changed an action or event, also run `uv run poe proto:lvgl:check`, which doesn't need the submodule. CI fails when a new action or event shifts the LVGL client's tags, and `uv run poe proto:lvgl:sync` fixes that. Without the submodule, `uv run poe proto` ends with `can't open file '.../third_party/nanopb/generator/nanopb_generator.py'`, but the Python bindings are already up to date by then, because the steps run in order.
 
 ##### Building the web application
 
@@ -611,11 +614,13 @@ targets: a desktop SDL window, the Raspberry Pi ST7789 SPI panel, and the ESP32
 satellite boards. The same renderer and the same transport code are compiled for all
 three; only the display backend and the transport's host layer differ.
 
-First fetch the submodules (LVGL itself and nanopb):
+First fetch the submodules (LVGL itself and nanopb). They're only needed for this client and for the `proto:lvgl:generate` step of `uv run poe proto`:
 
 ```bash
-git submodule update --init ubo_lvgl/lvgl ubo_lvgl/third_party/nanopb
+git submodule update --init --recursive
 ```
+
+Run `git submodule status` to check: each line should start with a space. A leading `-` means that submodule hasn't been fetched. After switching to a branch that records different submodule commits, run `git submodule update` again, or run `git config submodule.recurse true` once so checkouts and pulls keep submodules in step automatically.
 
 Build the renderer and the native C client for the desktop (needs CMake ≥ 3.15 and
 SDL2 — `brew install sdl2` / `apt install libsdl2-dev`):
