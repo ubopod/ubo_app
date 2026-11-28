@@ -647,9 +647,10 @@ class AudioManager:
         """
         self._capture_stop.clear()
         loop = asyncio.get_running_loop()
-        chunks: asyncio.Queue[tuple[int, bytes] | alsaaudio.ALSAAudioError] = (
-            asyncio.Queue()
-        )
+        # Typed as BaseException, not alsaaudio.ALSAAudioError: depending on the
+        # stub pyright resolves (CI has no local one), ALSAAudioError may not be
+        # typed as an exception class, and narrowing on it then fails.
+        chunks: asyncio.Queue[tuple[int, bytes] | BaseException] = asyncio.Queue()
 
         def capture() -> None:
             while not self._capture_stop.is_set():
@@ -664,7 +665,7 @@ class AudioManager:
 
         async def read_audio_chunk() -> tuple[int, bytes, int]:
             result = await chunks.get()
-            if isinstance(result, alsaaudio.ALSAAudioError):
+            if isinstance(result, BaseException):
                 raise result
             return (*result, INPUT_CHANNELS)
 
