@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import time
 import wave
 from asyncio import get_event_loop
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +50,11 @@ INPUT_PERIOD_SIZE = int(INPUT_FRAME_RATE / 1000) * 50  # 50ms
 # so this is how long the reader may fall behind before audio is lost. The
 # pyalsaaudio default of 4 (200 ms) overran under ordinary load.
 INPUT_PERIODS = 20
+# How long a sequence whose first chunk to arrive isn't chunk 0 waits for the
+# earlier ones. Each chunk is handled on its own thread, so they can overtake each
+# other. On a Pi 4, chunk 0 was up to 161 ms behind when sent last on purpose, and
+# a 100 ms wait still skipped it.
+SEQUENCE_START_GRACE_SECONDS = 0.3
 
 
 def _linear_to_logarithmic(volume_linear: float) -> int:
@@ -385,21 +391,16 @@ class AudioManager:
                 'sample_data_length': len(sample.data) if sample else 0,
             },
         )
+        start_deadline = time.monotonic() + SEQUENCE_START_GRACE_SECONDS
         with self.audio_buffers_lock:
             if not (already_playing := id in self.audio_buffers):
                 self.audio_buffers[id] = {}
-                # Start the head at the FIRST received index, not 0.
-                # If AudioStopPlaybackAction cleared the buffer mid-stream
-                # (e.g. on "okay enough"), the next chunk for the same id
-                # arrives at a high index — Pipecat's UboOutputTransport
-                # ratchets ``_audio_assistance_index`` across utterances.
-                # Anchoring the head to ``index`` avoids the loop hanging on
-                # ``await asyncio.sleep(0.05)`` forever waiting for an index 0
-                # sample that will never arrive.
+                # Provisional: moved to the lowest received index before
+                # playback starts, see below.
                 self.audio_heads[id] = index
 
-        buffer = self.audio_buffers[id]
-        buffer[index] = sample
+            buffer = self.audio_buffers[id]
+            buffer[index] = sample
 
         if already_playing or sample is None:
             return
@@ -453,6 +454,26 @@ class AudioManager:
 
             async def play(sample: AudioSample) -> None:
                 stream.write(sample.data)
+
+        # Start from the LOWEST received index, after giving chunk 0 a moment
+        # to arrive: the first chunk to arrive isn't always the first one, and
+        # starting from it would skip the ones it overtook.
+        # Don't insist on index 0 though. If AudioStopPlaybackAction cleared
+        # the buffer mid-stream (e.g. on "okay enough"), the next chunk for the
+        # same id arrives at a high index, and waiting for an index 0 sample
+        # that will never arrive would hang the loop below.
+        # Polls because chunks are added from other threads, each with its own
+        # event loop, and ``asyncio.Event`` isn't thread-safe.
+        while (  # noqa: ASYNC110
+            0 not in buffer
+            and id in self.audio_heads
+            and time.monotonic() < start_deadline
+        ):
+            await asyncio.sleep(0.01)
+        with self.audio_buffers_lock:
+            # Playback may have been stopped meanwhile; don't bring it back.
+            if self.audio_buffers.get(id) is buffer:
+                self.audio_heads[id] = min(buffer)
 
         # Fallback grace period when a producer doesn't send the
         # ``sample=None`` end-of-stream sentinel. Every well-behaved
