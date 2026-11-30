@@ -188,7 +188,7 @@ uv run poe esp32:monitor --board c6                        # Ctrl-] to exit
 | `--board` | *required* | `c6` = Waveshare C6 AMOLED, `s3` = ESP32-S3-BOX-3 |
 | `--profile` | `ppp` | `ppp` = the shipping USB/PPP build (**no USB console**, so `esp32:monitor` shows nothing); `wifi` = the debug build |
 | `--port` | auto-detect | Pass it when both boards are plugged in |
-| `--transport` | build default (`tcp_lite`) | `-DUBO_TRANSPORT`; sticks in the build dir's CMake cache once set |
+| `--transport` | build default (`tcp_lite`) | `-DUBO_TRANSPORT`; sticks in the build dir's CMake cache once set. **Assistant speech doesn't play properly over `grpc_web`** (no longer maintained here): core only splits its ~48 KB audio frames for `tcp_lite`, so the C6 is silent and the S3 drops words |
 | `--fresh` | off | Delete the build dir **and sdkconfig** first — needed after editing a checked-in `sdkconfig.defaults*`, since those are only read when the sdkconfig is absent. Discards anything you set with `menuconfig`. |
 
 Each `(board, profile)` pair gets its own `build.<target>[.ppp]` and

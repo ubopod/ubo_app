@@ -79,15 +79,18 @@ documented in the [service README](../README.md), not here.
 
 ## Audio chunking (the one non-obvious constraint)
 
-`MAX_AUDIO_CHUNK_BYTES` (8 KB) caps every emitted `AudioSample`. Pipecat hands
-out ~0.5 s frames — roughly 48 KB at 48 kHz/16-bit — which overflow the heap of
-memory-constrained clients; the ESP32 LVGL client has about 50 KB free, so
-nanopb's decode `realloc` fails and TTS goes silent.
+`MAX_AUDIO_CHUNK_BYTES` (48 KB) caps every emitted `AudioSample`. It is high
+enough for a whole ~0.5 s Pipecat frame (48,512 bytes at 48 kHz/16-bit) to be one
+message.
 
-It is enforced **shared, not per-transport**, because every path that emits TTS
-audio has to honour it. It previously lived in `ubo_output_transport` alone, so
-the `grpc_collector` path — screen reader and one-shot requests — shipped whole
-frames and satellites lost most of the utterance.
+**Don't lower it for memory-constrained clients.** Each message costs the same CPU
+whatever its size, about 37 ms on a Pi 4. It used to be 8 KB, for the ESP32. That
+made six messages per frame, and playback on the device was choppy. Core now
+splits, orders and paces the audio for microcontrollers, only on the tcp-lite
+connection (`ubo_app/rpc/mcu_audio.py`).
+
+It is shared by every path that emits TTS audio: `ubo_output_transport` (live
+conversations) and `grpc_collector` (screen reader and one-shot requests).
 
 ## Configuration
 

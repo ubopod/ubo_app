@@ -213,10 +213,7 @@ class GRPCTerminalCollector(FrameProcessor):
             rate = _UBO_TARGET_SAMPLE_RATE
         self.audio_bytes += len(audio)
         self.audio_rate = rate
-        # Split exactly as ``ubo_output_transport`` does: pipecat hands us ~0.5 s
-        # frames (~48 KB at 48 kHz) and a client with ~50 KB of heap cannot
-        # decode one, so the whole chunk is lost -- and on a still-image-sized
-        # play buffer the ones that do decode overrun it. Whole-sample-aligned
+        # Split exactly as ``ubo_output_transport`` does. Whole-sample-aligned
         # so a 16-bit sample is never split across two chunks.
         align = _PCM_SAMPLE_WIDTH * max(frame.num_channels, 1)
         step = max(MAX_AUDIO_CHUNK_BYTES // align, 1) * align

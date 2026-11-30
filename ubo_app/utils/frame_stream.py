@@ -2,8 +2,8 @@
 
 Memory-constrained clients (the ESP32 LVGL client has ~50KB free heap)
 cannot decode a full-res RGB888 frame event (240x240x3 = ~173KB), the same
-way they cannot decode large audio frames (see `_MAX_AUDIO_CHUNK_BYTES` in
-the assistant's `ubo_output_transport`). Producers of `FrameStreamDataEvent`
+way they cannot decode large audio frames (see `ubo_app/rpc/mcu_audio.py`).
+Producers of `FrameStreamDataEvent`
 call `low_res_chunk_events` to additionally emit a downsampled RGB565
 little-endian companion stream, split into whole-row chunks small enough to
 decode on such clients, throttled to `LOW_RES_FPS`.

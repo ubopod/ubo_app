@@ -61,6 +61,11 @@ config UBO_CORE_GRPC_WEB_URL
         http://<host-lan-ip>:50052/grpc. Plain HTTP (no TLS). Ignored when
         built with -DUBO_TRANSPORT=tcp_lite; see UBO_CORE_MCU_ADDR instead.
 
+        Known limitation: assistant speech doesn't play properly over
+        gRPC-Web. Core only splits its ~48 KB audio frames for tcp-lite
+        clients, so the ESP32-C6 is silent and the ESP32-S3 drops words.
+        Use tcp-lite, the default.
+
 config UBO_CORE_MCU_ADDR
     string "Core MCU raw-TCP address (tcp-lite builds only)"
     default "192.168.1.100:50054"

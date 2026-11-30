@@ -124,9 +124,8 @@ class UboOutputTransport(BaseOutputTransport):
         """
         try:
             audio = frame.audio
-            # Split large frames into small, whole-sample-aligned chunks so
-            # memory-constrained clients can decode each ``AudioSample`` (see
-            # ``MAX_AUDIO_CHUNK_BYTES``). Alignment keeps a 16-bit sample from
+            # Split frames larger than ``MAX_AUDIO_CHUNK_BYTES`` into
+            # whole-sample-aligned chunks. Alignment keeps a 16-bit sample from
             # being split across two chunks. ``len(audio) or 1`` preserves the
             # single-frame behavior for an (empty) keepalive frame.
             align = 2 * max(frame.num_channels, 1)

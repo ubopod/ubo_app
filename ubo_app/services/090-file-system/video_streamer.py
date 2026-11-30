@@ -28,8 +28,7 @@ AUDIO_RATE = 22050
 AUDIO_CHANNELS = 1
 AUDIO_WIDTH = 2  # 16-bit PCM
 # Cap audio events at ~8KB (~186ms) — larger payloads overflow the heap of
-# memory-constrained clients (see _MAX_AUDIO_CHUNK_BYTES in the assistant's
-# ubo_output_transport).
+# memory-constrained clients (see ubo_app/rpc/mcu_audio.py).
 AUDIO_CHUNK_BYTES = 8192
 # How far ahead of real time audio dispatch may run (jitter absorption).
 AUDIO_LEAD_SECONDS = 0.5

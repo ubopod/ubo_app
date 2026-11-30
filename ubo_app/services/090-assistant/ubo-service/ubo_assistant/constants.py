@@ -21,17 +21,17 @@ REQUEST_PIPELINE_SOURCE_ID = 'assistant_request'
 MANUAL_RELEASE_QUIET_WINDOW_SECONDS = 0.6
 MANUAL_RELEASE_MAX_WAIT_SECONDS = 2.5
 
-# Cap the size of each emitted ``AudioSample``. Pipecat can hand us ~0.5 s
-# frames (~48 KB at 48 kHz/16-bit), which overflow the heap of
-# memory-constrained clients (the ESP32 LVGL client has ~50 KB free): nanopb's
-# decode ``realloc`` fails and TTS goes silent. ~8 KB (~85 ms at 48 kHz) decodes
-# comfortably everywhere; fuller clients just reassemble more, smaller chunks.
+# Cap the size of each emitted ``AudioSample``, high enough for a whole ~0.5 s
+# pipecat frame (48,512 bytes once resampled to 48 kHz/16-bit) to be one message.
 #
-# Shared, not per-transport: every path that emits TTS audio has to honour it.
-# It lived in ``ubo_output_transport`` alone, so the ``grpc_collector`` path
-# (screen-reader / one-shot requests) shipped whole ~48 KB frames and the
-# satellite lost most of the utterance.
-MAX_AUDIO_CHUNK_BYTES = 8192
+# Don't lower it for memory-constrained clients. Each message costs the same CPU
+# whatever its size (~37 ms on a Pi 4), so at 8 KB, with six messages per frame,
+# playback on the device was choppy. Core splits the audio for microcontrollers
+# instead, see ``ubo_app/rpc/mcu_audio.py``.
+#
+# Shared by every path that emits TTS audio: ``ubo_output_transport`` and
+# ``grpc_collector``.
+MAX_AUDIO_CHUNK_BYTES = 49152
 
 IS_RPI = Path('/etc/rpi-issue').exists()
 DATA_PATH = Path(
