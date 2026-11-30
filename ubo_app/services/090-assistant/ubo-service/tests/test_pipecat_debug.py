@@ -11,6 +11,12 @@ from tempfile import TemporaryDirectory
 from typing import ClassVar, cast
 from unittest.mock import patch
 
+from pipecat.frames.frames import (
+    InputAudioRawFrame,
+    OutputAudioRawFrame,
+    TTSAudioRawFrame,
+)
+
 from ubo_assistant.pipecat_debug import (
     SupportsWhiskerObserver,
     attach_whisker_observer,
@@ -44,12 +50,20 @@ class FakeWhiskerObserver:
     """Fake Whisker observer that records initialization parameters."""
 
     calls: ClassVar[list[tuple[object, object]]] = []
+    exclude_frames: ClassVar[list[tuple[type[object], ...]]] = []
 
-    def __init__(self, worker: object, sink: object, **_kwargs: object) -> None:
-        """Record observer construction (worker, sink)."""
+    def __init__(
+        self,
+        worker: object,
+        sink: object,
+        *,
+        exclude_frames: tuple[type[object], ...],
+    ) -> None:
+        """Record observer construction (worker, sink, exclude_frames)."""
         self.worker = worker
         self.sink = sink
         self.calls.append((worker, sink))
+        self.exclude_frames.append(exclude_frames)
 
 
 class FakeWhiskerModule(types.ModuleType):
@@ -79,6 +93,7 @@ class PipecatDebugTests(unittest.TestCase):
     def setUp(self) -> None:
         """Reset fake observer state before each test."""
         FakeWhiskerObserver.calls = []
+        FakeWhiskerObserver.exclude_frames = []
         FakeWhiskerServer.calls = []
         FakeWhiskerFile.calls = []
 
@@ -135,6 +150,11 @@ class PipecatDebugTests(unittest.TestCase):
         self.assertEqual(len(FakeWhiskerObserver.calls), 1)  # noqa: PT009
         worker, _sink = FakeWhiskerObserver.calls[0]
         self.assertIs(worker, task)  # noqa: PT009
+        # TTS audio must stay visible: output audio frames are not excluded.
+        (exclude_frames,) = FakeWhiskerObserver.exclude_frames
+        self.assertIn(InputAudioRawFrame, exclude_frames)  # noqa: PT009
+        self.assertNotIn(OutputAudioRawFrame, exclude_frames)  # noqa: PT009
+        self.assertNotIn(TTSAudioRawFrame, exclude_frames)  # noqa: PT009
         # No file path → the WS-server sink is used, not the file sink.
         self.assertEqual(FakeWhiskerServer.calls, [None])  # noqa: PT009
         self.assertEqual(FakeWhiskerFile.calls, [])  # noqa: PT009
