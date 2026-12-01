@@ -363,7 +363,7 @@ LLM_PROVIDERS: tuple[Provider[AssistantLlmName], ...] = (
         'anthropic',
         AssistantLlmName.ANTHROPIC,
         secret_ids=('anthropic_api_key',),
-        model='claude-sonnet-4-5',
+        model='claude-sonnet-5-5',
     ),
     Provider(
         'grok',
