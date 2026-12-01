@@ -90,6 +90,24 @@ DEFAULT_MODELS = {
 }
 
 
+# Models we no longer offer, and what to use instead. Picking a model for any
+# provider saves all of them, so an old default can be saved on devices whose user
+# never picked it, and changing the default isn't enough.
+REPLACED_MODELS = {
+    # Retired on the Claude API on 2026-11-30.
+    (AssistantLLMName.ANTHROPIC, 'claude-sonnet-4-5'): DEFAULT_LLM_ANTHROPIC_MODEL,
+    (AssistantLLMName.ANTHROPIC, 'claude-haiku-4-5'): 'claude-haiku-5-5',
+    (
+        AssistantLLMName.OPENROUTER,
+        'anthropic/claude-sonnet-4-5',
+    ): 'anthropic/claude-sonnet-5.5',
+    (
+        AssistantLLMName.OPENROUTER,
+        'anthropic/claude-haiku-4-5',
+    ): 'anthropic/claude-haiku-5.5',
+}
+
+
 def _load_selected_models(value: str) -> dict[AssistantLLMName, str]:
     """Load selected LLM models from persistent storage."""
     try:
@@ -104,7 +122,10 @@ def _load_selected_models(value: str) -> dict[AssistantLLMName, str]:
             llm_name = AssistantLLMName(key)
         except ValueError:
             continue
-        selected_models[llm_name] = str(model)
+        selected_models[llm_name] = REPLACED_MODELS.get(
+            (llm_name, str(model)),
+            str(model),
+        )
     return selected_models
 
 

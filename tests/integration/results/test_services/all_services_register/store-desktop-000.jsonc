@@ -130,7 +130,7 @@
     "selected_kokoro_voice": "af_heart",
     "selected_llm": "ollama",
     "selected_models": {
-      "anthropic": "claude-sonnet-4-5",
+      "anthropic": "claude-sonnet-5-5",
       "cerebras": "qwen-3-235b-a22b-instruct-2507",
       "deepseek": "deepseek-chat",
       "generic_llm": "gpt-4.1",

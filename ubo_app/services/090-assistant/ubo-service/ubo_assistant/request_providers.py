@@ -281,12 +281,9 @@ def _construct_cloud_llm(
             ),
         )
     if provider_id == 'anthropic':
-        from pipecat.services.anthropic.llm import AnthropicLLMService
+        from ubo_assistant.anthropic_llm import create_anthropic_service
 
-        return AnthropicLLMService(
-            api_key=api_key,
-            settings=AnthropicLLMService.Settings(model=model),
-        )
+        return create_anthropic_service(api_key=api_key, model=model)
     if provider_id == 'qwen':
         from pipecat.services.qwen.llm import QwenLLMService
 

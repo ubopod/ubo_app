@@ -23,7 +23,6 @@ from pipecat.frames.frames import (
     UserImageRequestFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
-from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.cerebras.llm import CerebrasLLMService
 from pipecat.services.deepseek.llm import DeepSeekLLMService
 from pipecat.services.google.vertex.llm import GoogleVertexLLMService
@@ -56,6 +55,10 @@ from ubo_bindings.ubo.v1 import (
     SpeechRecognitionRunCommandAction,
 )
 
+from ubo_assistant.anthropic_llm import (
+    UboAnthropicLLMService,
+    create_anthropic_service,
+)
 from ubo_assistant.constants import IS_RPI
 from ubo_assistant.image_frame import ImageGenFrame
 from ubo_assistant.switch import UboLLMSwitchService, make_empty_llm_settings
@@ -86,7 +89,7 @@ DEFAULT_CEREBRAS_MODEL = os.environ.get(
 )
 DEFAULT_ANTHROPIC_MODEL = os.environ.get(
     'UBO_DEFAULT_ASSISTANT_ANTHROPIC_MODEL',
-    'claude-sonnet-4-5',
+    'claude-sonnet-5-5',
 )
 DEFAULT_QWEN_MODEL = os.environ.get(
     'UBO_DEFAULT_ASSISTANT_QWEN_MODEL',
@@ -683,17 +686,15 @@ class UboLLMService(UboLLMSwitchService):
             logger.exception('Error while initializing Cerebras LLM')
             return None
 
-    def _create_anthropic_service(self) -> AnthropicLLMService | None:
+    def _create_anthropic_service(self) -> UboAnthropicLLMService | None:
         """Create Anthropic LLM service if API key is provided."""
         if not self._config.anthropic_api_key:
             return None
 
         try:
-            return AnthropicLLMService(
+            return create_anthropic_service(
                 api_key=self._config.anthropic_api_key,
-                settings=AnthropicLLMService.Settings(
-                    model=self._resolve_model('anthropic'),
-                ),
+                model=self._resolve_model('anthropic'),
             )
         except Exception:
             logger.exception('Error while initializing Anthropic LLM')

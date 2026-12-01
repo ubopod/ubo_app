@@ -70,7 +70,7 @@ DEFAULT_LLM_GENERIC_MODEL = os.environ.get(
 )
 DEFAULT_LLM_ANTHROPIC_MODEL = os.environ.get(
     'UBO_DEFAULT_ASSISTANT_ANTHROPIC_MODEL',
-    'claude-sonnet-4-5',
+    'claude-sonnet-5-5',
 )
 DEFAULT_LLM_QWEN_MODEL = os.environ.get(
     'UBO_DEFAULT_ASSISTANT_QWEN_MODEL',
