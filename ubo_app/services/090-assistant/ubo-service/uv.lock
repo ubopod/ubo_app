@@ -2651,11 +2651,11 @@ requires-dist = [
     { name = "pipecat-ai", extras = ["anthropic", "assemblyai", "cerebras", "deepgram", "elevenlabs", "fal", "google", "grok", "kokoro", "mcp", "mistral", "moonshine", "openai", "rime", "silero"], specifier = "==1.4.0" },
     { name = "pipecat-ai-whisker", specifier = "==2.0.0" },
     { name = "piper-tts", specifier = "==1.7.0" },
-    { name = "platformdirs", specifier = "==4.3.8" },
-    { name = "python-fake", specifier = "==0.2.0" },
+    { name = "platformdirs", specifier = ">=4.3.8" },
+    { name = "python-fake", specifier = ">=0.2.0" },
     { name = "ubo-app-raw-bindings", editable = "../../../rpc" },
     { name = "vosk", specifier = "==0.3.44" },
-    { name = "websockets", specifier = "==13.1" },
+    { name = "websockets", specifier = ">=13.1" },
 ]
 
 [package.metadata.requires-dev]
@@ -2670,7 +2670,6 @@ dev = [
 
 [[package]]
 name = "ubo-app-raw-bindings"
-version = "2.0.1.dev260816103501014997"
 source = { editable = "../../../rpc" }
 dependencies = [
     { name = "betterproto", extra = ["compiler"] },

@@ -160,6 +160,8 @@ into `development`, the same as any other change.
      block. Leave the deps that ship exact-pinned regardless of release as-is.
    - **`ubo_app/gui/pyproject.toml`** — revert the converted deps back to their
      `>=`/bare forms and `ubo-app-raw-bindings==X.Y.Z` → bare.
+   - **`ubo_app/lvgl_gui/pyproject.toml`** — revert the converted deps back to
+     their `>=`/bare forms and `ubo-app-raw-bindings==X.Y.Z` → bare.
    - **`ubo_app/services/090-assistant/ubo-service/pyproject.toml`** —
      `platformdirs==…` → `>=`, `python-fake==…` → `>=`,
      `ubo-app-raw-bindings==X.Y.Z` → bare.
@@ -179,6 +181,7 @@ into `development`, the same as any other change.
    ```bash
    uv lock
    (cd ubo_app/gui && uv lock)
+   (cd ubo_app/lvgl_gui && uv lock)
    (cd ubo_app/services/090-assistant/ubo-service && uv lock)
    (cd ubo_app/services/090-mcp/ubo-service && uv lock)
    ```
