@@ -58,7 +58,7 @@
           "_type": "AssistantTriggerPolicy",
           "completion_mode": "silence",
           "end_of_turn_phrases": [],
-          "silence_timeout_seconds": 2.0
+          "silence_timeout_seconds": 1.0
         }
       },
       {

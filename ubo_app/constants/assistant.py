@@ -32,7 +32,7 @@ HOME_ASSISTANT_WAKE_PHRASE = os.environ.get(
     'hey home assistant',
 )
 ASSISTANT_DEFAULT_SILENCE_TIMEOUT_SECONDS: float = float(
-    os.environ.get('UBO_ASSISTANT_DEFAULT_SILENCE_TIMEOUT_SECONDS', '2.0'),
+    os.environ.get('UBO_ASSISTANT_DEFAULT_SILENCE_TIMEOUT_SECONDS', '1.0'),
 )
 # Conversation mode tolerates long mid-sentence pauses: the turn completes on an
 # end-of-turn phrase OR after this many seconds of continuous silence.
