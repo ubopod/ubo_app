@@ -1608,22 +1608,6 @@
       "items": [
         {
           "_type": "SpeechRecognitionCommandDescriptor",
-          "id": "default:assistant-on",
-          "label": "Turn on Assistant",
-          "sample_phrases": [
-            "Turn on Assistant"
-          ]
-        },
-        {
-          "_type": "SpeechRecognitionCommandDescriptor",
-          "id": "default:assistant-off",
-          "label": "Turn off Assistant",
-          "sample_phrases": [
-            "Turn off Assistant"
-          ]
-        },
-        {
-          "_type": "SpeechRecognitionCommandDescriptor",
           "id": "default:wifi-camera",
           "label": "WiFi Setup via Camera",
           "sample_phrases": [
@@ -1840,35 +1824,11 @@
       "i'm done talking"
     ],
     "enabled_wake_modes": [
-      "intents",
       "quick_chat",
       "conversation",
-      "stop_talking",
-      "home_assistant"
+      "stop_talking"
     ],
     "intents": [
-      {
-        "_type": "SpeechRecognitionIntent",
-        "action_keys": [
-          "speech:assistant-on"
-        ],
-        "id": "default:assistant-on",
-        "label": "Turn on Assistant",
-        "phrases": [
-          "Turn on Assistant"
-        ]
-      },
-      {
-        "_type": "SpeechRecognitionIntent",
-        "action_keys": [
-          "speech:assistant-off"
-        ],
-        "id": "default:assistant-off",
-        "label": "Turn off Assistant",
-        "phrases": [
-          "Turn off Assistant"
-        ]
-      },
       {
         "_type": "SpeechRecognitionIntent",
         "action_keys": [
@@ -2163,8 +2123,6 @@
     "microwakeword_models": [],
     "openwakeword_models": [],
     "seeded_default_ids": [
-      "default:assistant-on",
-      "default:assistant-off",
       "default:wifi-camera",
       "default:wifi-web",
       "default:light-strip-toggle",
@@ -2192,12 +2150,6 @@
     ],
     "status": "idle",
     "wake_engines": [
-      {
-        "_type": "WakeWordEngineConfig",
-        "enabled": true,
-        "engine": "vosk",
-        "triggers": []
-      },
       {
         "_type": "WakeWordEngineConfig",
         "enabled": false,

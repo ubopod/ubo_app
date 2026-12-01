@@ -262,8 +262,6 @@ choice
         bool "Conversation (long pauses tolerated, ends on an end-of-turn phrase)"
     config UBO_WAKE_MODE_QUICK_CHAT
         bool "Quick chat (one short turn, ends after a brief silence)"
-    config UBO_WAKE_MODE_INTENTS
-        bool "Intents (voice shortcut)"
 endchoice
 
 config UBO_WAKE_MODE
@@ -271,11 +269,10 @@ config UBO_WAKE_MODE
     depends on UBO_WAKE_ENABLE
     default 3 if UBO_WAKE_MODE_CONVERSATION
     default 2 if UBO_WAKE_MODE_QUICK_CHAT
-    default 1 if UBO_WAKE_MODE_INTENTS
     help
         Numeric WakeMode sent on the wire. Must match the WakeMode enum in
-        ubo_app/rpc/proto/ubo/v1/ubo.proto (INTENTS=1, QUICK_CHAT=2,
-        CONVERSATION=3, STOP_TALKING=4). Not user-visible; set by the choice
+        ubo_app/rpc/proto/ubo/v1/ubo.proto (QUICK_CHAT=2, CONVERSATION=3,
+        STOP_TALKING=4; 1 is the retired INTENTS). Not user-visible; set by the choice
         above.
 
 config UBO_CPU_PROBE

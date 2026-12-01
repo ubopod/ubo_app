@@ -14,6 +14,7 @@ concrete service actions. The persisted command list is loaded — or seeded wit
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ubo_app.store.core.bindable_actions import register_bindable_action
@@ -65,13 +66,11 @@ SPEECH_ASSISTANT_ON = 'speech:assistant-on'
 SPEECH_ASSISTANT_OFF = 'speech:assistant-off'
 # Per-mode wake actions — let an Infrared remote key (bound to one of these via
 # the wake-phrase editor) trigger an assistant mode. Keyed by WakeMode below.
-SPEECH_WAKE_INTENTS = 'speech:wake-intents'
 SPEECH_WAKE_QUICK_CHAT = 'speech:wake-quick-chat'
 SPEECH_WAKE_CONVERSATION = 'speech:wake-conversation'
 SPEECH_WAKE_SILENCE = 'speech:wake-silence'
 SPEECH_WAKE_HOME_ASSISTANT = 'speech:wake-home-assistant'
 MODE_BINDABLE_KEY: dict[WakeMode, str] = {
-    WakeMode.INTENTS: SPEECH_WAKE_INTENTS,
     WakeMode.QUICK_CHAT: SPEECH_WAKE_QUICK_CHAT,
     WakeMode.CONVERSATION: SPEECH_WAKE_CONVERSATION,
     WakeMode.STOP_TALKING: SPEECH_WAKE_SILENCE,
@@ -80,12 +79,14 @@ MODE_BINDABLE_KEY: dict[WakeMode, str] = {
 # Labels for the per-mode wake actions (shown in the Infrared "Add Keys" Action
 # dropdown and the voice-command Action dropdown).
 _MODE_BINDABLE_LABEL: dict[WakeMode, str] = {
-    WakeMode.INTENTS: 'Wake: Shortcut',
     WakeMode.QUICK_CHAT: 'Wake: Short Chat',
     WakeMode.CONVERSATION: 'Wake: Conversation',
     WakeMode.STOP_TALKING: 'Wake: Silence',
     WakeMode.HOME_ASSISTANT: 'Wake: Home Assistant',
 }
+# No longer registered: it opened the Shortcut command window. Saved voice commands
+# and Infrared keys may still refer to it, and are unlinked from it.
+RETIRED_WAKE_SHORTCUT = 'speech:wake-intents'
 SPEECH_WIFI_CAMERA = 'speech:wifi-camera'
 SPEECH_WIFI_WEB = 'speech:wifi-web'
 SPEECH_LIGHT_STRIP = 'speech:light-strip'
@@ -248,18 +249,6 @@ def register_shortcut_actions() -> None:
 # ids keep snapshot output deterministic. (``default:button-three`` correctly
 # selects item index 2 — the legacy hardcoded mapping used index 1, a bug.)
 DEFAULT_COMMANDS: list[SpeechRecognitionIntent] = [
-    SpeechRecognitionIntent(
-        id='default:assistant-on',
-        label='Turn on Assistant',
-        phrases=['Turn on Assistant'],
-        action_keys=[SPEECH_ASSISTANT_ON],
-    ),
-    SpeechRecognitionIntent(
-        id='default:assistant-off',
-        label='Turn off Assistant',
-        phrases=['Turn off Assistant'],
-        action_keys=[SPEECH_ASSISTANT_OFF],
-    ),
     SpeechRecognitionIntent(
         id='default:wifi-camera',
         label='WiFi Setup via Camera',
@@ -441,6 +430,14 @@ DEFAULT_COMMANDS: list[SpeechRecognitionIntent] = [
     ),
 ]
 
+# Former defaults and their actions. Commands are only heard during Short Chat,
+# which "off" disables, so "on" could never be spoken. Dropped from saved commands
+# unless the user gave them different actions.
+_RETIRED_DEFAULT_ACTION_KEYS: dict[str, list[str]] = {
+    'default:assistant-on': [SPEECH_ASSISTANT_ON],
+    'default:assistant-off': [SPEECH_ASSISTANT_OFF],
+}
+
 # The defaults that shipped before seeded-id tracking existed. On a device that
 # already has a persisted command list but no seeded-ids key, these are treated
 # as "already offered" — so a default the user deleted back then stays deleted,
@@ -498,6 +495,43 @@ def parse_seeded_ids(value: object) -> tuple[str, ...]:
     return tuple(str(item) for item in raw)
 
 
+def _without_retired(
+    commands: list[SpeechRecognitionIntent],
+) -> list[SpeechRecognitionIntent]:
+    """Drop retired defaults, and the retired Shortcut action from the rest.
+
+    A command that did nothing but open the Shortcut window is dropped too: left
+    without actions, it would still match and end the Short Chat turn.
+    """
+    kept: list[SpeechRecognitionIntent] = []
+    for command in commands:
+        if _RETIRED_DEFAULT_ACTION_KEYS.get(command.id) == command.action_keys:
+            continue
+        if RETIRED_WAKE_SHORTCUT not in command.action_keys:
+            kept.append(command)
+            continue
+        action_keys = [
+            key for key in command.action_keys if key != RETIRED_WAKE_SHORTCUT
+        ]
+        if action_keys:
+            kept.append(replace(command, action_keys=action_keys))
+    return kept
+
+
+def had_shortcut_commands() -> bool:
+    """Whether a *persisted* command still opens the Shortcut window.
+
+    Must be read before the service registers its persistence, which rewrites the
+    commands without it.
+    """
+    commands = read_from_persistent_store(
+        COMMANDS_PERSISTENT_KEY,
+        mapper=parse_persisted_commands,
+        default=[],
+    )
+    return any(RETIRED_WAKE_SHORTCUT in command.action_keys for command in commands)
+
+
 def load_or_seed_commands() -> tuple[list[SpeechRecognitionIntent], tuple[str, ...]]:
     """Load persisted commands, adding any default the device hasn't been offered.
 
@@ -531,6 +565,7 @@ def load_or_seed_commands() -> tuple[list[SpeechRecognitionIntent], tuple[str, .
     already_offered = (
         set(_PRE_TRACKING_DEFAULT_IDS) if seeded is None else set(seeded)
     )
+    loaded = _without_retired(loaded)
     present = {command.id for command in loaded}
 
     commands = [

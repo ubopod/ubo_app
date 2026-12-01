@@ -89,9 +89,8 @@ def test_phrase_collision_across_modes(monkeypatch: pytest.MonkeyPatch) -> None:
     state = SimpleNamespace(
         wake_engines=(
             SimpleNamespace(
-                engine=sr.WakeWordEngineName.VOSK,
+                engine=sr.WakeWordEngineName.MICROWAKEWORD,
                 triggers=(
-                    _trigger('t-intents', sr.WakeMode.INTENTS, 'short voice command'),
                     _trigger('t-quick', sr.WakeMode.QUICK_CHAT, 'hey quick question'),
                     _trigger(
                         't-conv',
@@ -108,7 +107,7 @@ def test_phrase_collision_across_modes(monkeypatch: pytest.MonkeyPatch) -> None:
     # Candidate duplicates the conversation phrase while editing quick-chat.
     problems = module.phrase_collisions(
         "let's have a conversation",
-        sr.WakeWordEngineName.VOSK,
+        sr.WakeWordEngineName.MICROWAKEWORD,
         state,
         exclude_trigger_id='t-quick',
     )
@@ -118,7 +117,7 @@ def test_phrase_collision_across_modes(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (
         module.phrase_collisions(
             'hey quick question',
-            sr.WakeWordEngineName.VOSK,
+            sr.WakeWordEngineName.MICROWAKEWORD,
             state,
             exclude_trigger_id='t-quick',
         )
@@ -194,7 +193,7 @@ def test_collision_message_for_every_wake_mode(
         state = SimpleNamespace(
             wake_engines=(
                 SimpleNamespace(
-                    engine=sr.WakeWordEngineName.VOSK,
+                    engine=sr.WakeWordEngineName.MICROWAKEWORD,
                     triggers=(
                         SimpleNamespace(
                             id=f'{mode.value}-0',
@@ -209,7 +208,7 @@ def test_collision_message_for_every_wake_mode(
 
         problems = module.phrase_collisions(
             'hey ubo',
-            sr.WakeWordEngineName.VOSK,
+            sr.WakeWordEngineName.MICROWAKEWORD,
             state,
         )
 

@@ -6,6 +6,40 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- feat(speech-recognition)!: remove Vosk as a wake-word and stop-phrase engine — it
+  was inaccurate and decoded the microphone continuously. Vosk still handles voice
+  shortcuts and speech-to-text, and now only decodes while a shortcut can be
+  matched. Saved Vosk triggers are dropped on upgrade, with a one-time
+  notification; OpenWakeWord, microWakeWord and Infrared triggers are kept
+- feat(speech-recognition): new installs start with microWakeWord's "Hey Jarvis"
+  (Short Chat) and "Okay Nabu" (Home Assistant), using models bundled in
+  `pymicro-wakeword` (Apache-2.0). Conversation and Silence have no
+  default wake word. Home Assistant mode starts off, so "Okay Nabu" isn't listened
+  for until the mode is enabled. Turning the Wyoming satellite on or off
+  does the same to the mode, which also has its own switch under Wake Up → Phrases. Upgrades don't switch on new wake words
+- feat(speech-recognition)!: remove the Shortcut wake mode and its 10-second command
+  window, because Short Chat already checks for voice shortcuts before using the
+  LLM. On upgrade, Shortcut wake words are dropped, and Infrared keys and voice
+  commands are unlinked from it (commands that did nothing else are removed), with
+  a one-time notification. The ESP32 "Intents" wake option is gone too
+- feat(speech-recognition)!: remove the built-in "Turn on Assistant" and "Turn off
+  Assistant" voice commands, including from saved commands unless their actions
+  were changed. Turning the assistant off also turned off Short Chat, so it
+  couldn't be turned back on by voice. Both actions can still be used for Infrared
+  keys and custom commands
+- feat(speech-recognition)!: `SpeechRecognitionStatus.INTENTS_WAITING` is gone from
+  the gRPC API, which renumbers `ASSISTANT_WAITING` (3 → 2). `WakeMode.INTENTS` and
+  `SpeechRecognitionReportIntentTimeoutAction` do nothing now, but stay so existing
+  clients' numbers don't change
+- feat(speech-recognition)!: `WakeWordEngineName.VOSK` is gone from the gRPC API,
+  which renumbers `OPENWAKEWORD` (2 → 1) and `MICROWAKEWORD` (3 → 2); external
+  clients that use this enum must update their bindings together with the core
+- feat(speech-recognition)!: remove the environment variables for the old Vosk
+  phrases: `UBO_INTENTS_WAKE_WORD`, `UBO_ASSISTANT_QUICK_CHAT_WAKE_PHRASE`,
+  `UBO_ASSISTANT_CONVERSATION_WAKE_WORD`, `UBO_ASSISTANT_STOP_TALKING_PHRASE` and
+  `UBO_HOME_ASSISTANT_WAKE_PHRASE`
+- fix(speech-recognition): editing a microWakeWord trigger opens its own form
+  instead of OpenWakeWord's
 - fix(speech-recognition): validate a downloaded microWakeWord model in a staging
   directory under its final filenames — validating the `.part` files made
   `from_config` look for a `.tflite` that wasn't there yet, failing every model

@@ -56,9 +56,8 @@ if TYPE_CHECKING:
 
 _ATTRIBUTION = Attribution(name='Ubo', url='https://getubo.com')
 _TARGET_RATE = 48_000
-# Lit while a command is being streamed to Home Assistant. Distinct from the blue
-# the on-device voice-shortcut listener uses, so the ring says which one is
-# listening.
+# Lit while a command is being streamed to Home Assistant. Distinct from the
+# on-device assistant's rainbow, so the ring says which one is listening.
 _LISTENING_COLOR = (0, 255, 0)
 
 

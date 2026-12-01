@@ -4,15 +4,6 @@ import os
 
 from ubo_app.constants import DATA_PATH
 
-INTENTS_WAKE_WORD = os.environ.get('UBO_INTENTS_WAKE_WORD', 'short voice command')
-ASSISTANT_QUICK_CHAT_WAKE_PHRASE = os.environ.get(
-    'UBO_ASSISTANT_QUICK_CHAT_WAKE_PHRASE',
-    'hey quick question',
-)
-ASSISTANT_CONVERSATION_WAKE_WORD = os.environ.get(
-    'UBO_ASSISTANT_CONVERSATION_WAKE_WORD',
-    "let's have a conversation",
-)
 ASSISTANT_CONVERSATION_END_PHRASES: tuple[str, ...] = tuple(
     phrase.strip()
     for phrase in os.environ.get(
@@ -20,16 +11,6 @@ ASSISTANT_CONVERSATION_END_PHRASES: tuple[str, ...] = tuple(
         "i am done talking|i'm done talking",
     ).split('|')
     if phrase.strip()
-)
-ASSISTANT_STOP_TALKING_PHRASE = os.environ.get(
-    'UBO_ASSISTANT_STOP_TALKING_PHRASE',
-    'okay enough',
-)
-# Hands the utterance to Home Assistant's voice pipeline over Wyoming instead of
-# the on-device assistant — see ``WakeMode.HOME_ASSISTANT``.
-HOME_ASSISTANT_WAKE_PHRASE = os.environ.get(
-    'UBO_HOME_ASSISTANT_WAKE_PHRASE',
-    'hey home assistant',
 )
 ASSISTANT_DEFAULT_SILENCE_TIMEOUT_SECONDS: float = float(
     os.environ.get('UBO_ASSISTANT_DEFAULT_SILENCE_TIMEOUT_SECONDS', '1.0'),

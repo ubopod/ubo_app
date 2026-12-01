@@ -20,8 +20,8 @@ class WakeTrigger(NamedTuple):
 
     ``id`` is the stable trigger id (the detection queue carries it so the reducer
     can resolve the trigger's mode); ``value`` is the engine-specific match string
-    (a phrase for Vosk, a model stem for OpenWakeWord). ``sensitivity`` (0.0-1.0)
-    is how readily a confidence-scored engine fires; phrase-match engines ignore it.
+    (a model stem for OpenWakeWord and microWakeWord). ``sensitivity`` (0.0-1.0)
+    is how readily the engine fires.
     """
 
     id: str
@@ -43,11 +43,6 @@ class WakeWordRecognitionMixin(BaseSpeechRecognitionEngine, abc.ABC):
             AsyncEvictingQueue(maxsize=5)
         )
         super().__init__(label=label)
-
-    @property
-    def wake_words(self) -> list[str]:
-        """The match values of the configured triggers (e.g. the Vosk grammar)."""
-        return [trigger.value for trigger in self.triggers]
 
     def set_triggers(self, triggers: Sequence[WakeTrigger] | None) -> None:
         """Set the wake-word triggers this engine should listen for."""

@@ -15,10 +15,6 @@ from ubo_app.logger import logger
 from ubo_app.store.services.speech_recognition import (
     SpeechRecognitionIntent,
     SpeechRecognitionReportIntentDetectionAction,
-    SpeechRecognitionReportWakeWordDetectionAction,
-    WakeMode,
-    WakeWordEngineConfig,
-    WakeWordEngineName,
 )
 
 if TYPE_CHECKING:
@@ -44,44 +40,13 @@ def expand_phrases(phrases: Sequence[str]) -> list[str]:
     return [phrase.lower() for phrase in expanded]
 
 
-def stop_talking_triggers(
-    configs: Sequence[WakeWordEngineConfig],
-) -> dict[str, str]:
-    """Map each enabled Vosk stop-talking phrase to its trigger id.
-
-    These get folded into the grammar of every armed recognition. Vosk's grammar
-    is whatever the *ongoing* recognition asks for and nothing else — its wake
-    words are dropped while one is active (``vosk_engine._phrases``), and
-    ``SpeechRecognitionMixin.report`` never falls through to the wake mixin
-    either. So without this, arming a recognition would take the stop phrase deaf
-    for the whole window — exactly when a quick-chat session wants barge-in most.
-    """
-    return {
-        trigger.value.lower(): trigger.id
-        for config in configs
-        if config.engine == WakeWordEngineName.VOSK and config.enabled
-        for trigger in config.triggers
-        if trigger.mode == WakeMode.STOP_TALKING
-    }
-
-
 def match_recognition(
     text: str,
     intents: Sequence[SpeechRecognitionIntent],
-    stop_triggers: dict[str, str],
-) -> (
-    SpeechRecognitionReportIntentDetectionAction
-    | SpeechRecognitionReportWakeWordDetectionAction
-    | None
-):
-    """Resolve a recognition from the armed grammar to the action it stands for.
+) -> SpeechRecognitionReportIntentDetectionAction | None:
+    """Resolve a recognition from the armed grammar to the command it stands for.
 
-    Commands are matched first (and exactly), so a command phrase that happens to
-    contain the stop phrase — "stop the music" against a "stop" trigger — still
-    runs the command. A stop phrase is then matched as a substring, mirroring how
-    the wake mixin matches wake words.
-
-    Returns ``None`` when the recognition is neither, which for a grammar-
+    Returns ``None`` when no command matches exactly, which for a grammar-
     constrained engine mostly means ``[unk]`` noise.
     """
     lowered = text.lower()
@@ -91,22 +56,5 @@ def match_recognition(
         None,
     ):
         return SpeechRecognitionReportIntentDetectionAction(intent=intent, text=text)
-
-    trigger_id = next(
-        (
-            trigger_id
-            for phrase, trigger_id in stop_triggers.items()
-            if phrase in lowered
-        ),
-        None,
-    )
-    if trigger_id is not None:
-        # Hand it to the normal wake path, which maps STOP_TALKING to silencing
-        # the assistant (or dismissing the command window).
-        return SpeechRecognitionReportWakeWordDetectionAction(
-            engine_name=WakeWordEngineName.VOSK.value,
-            trigger_id=trigger_id,
-            phrase=text,
-        )
 
     return None

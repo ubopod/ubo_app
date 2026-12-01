@@ -94,11 +94,54 @@ def test_settings_actions_replace_immutable_state() -> None:
     """Configuration actions update only their intended state fields."""
     state = reducer(None, InitAction())
 
-    enabled = reducer(state, WyomingSetSatelliteEnabledAction(enabled=True))
+    enabled = reducer(state, WyomingSetSatelliteEnabledAction(enabled=True)).state
     engines = reducer(enabled, WyomingSetEnginesEnabledAction(enabled=True))
     assert state.is_satellite_enabled is False
     assert enabled.is_satellite_enabled is True
     assert engines.is_engines_enabled is True
+
+
+def test_home_assistant_wake_mode_follows_the_satellite() -> None:
+    """Ubo only listens for the wake word while it has somewhere to send it."""
+    state = reducer(None, InitAction())
+
+    for enabled in (True, False):
+        result = reducer(state, WyomingSetSatelliteEnabledAction(enabled=enabled))
+        state = result.state
+
+        assert state.is_satellite_enabled is enabled
+        (action,) = result.actions
+        assert isinstance(
+            action,
+            reducer.__globals__['SpeechRecognitionSetWakeModeEnabledAction'],
+        )
+        assert action.mode == reducer.__globals__['WakeMode'].HOME_ASSISTANT
+        assert action.enabled is enabled
+
+
+def test_wake_mode_is_left_alone_when_the_satellite_is_not_switched() -> None:
+    """The user's own choice survives repeated requests and reconnections."""
+    off = reducer(None, InitAction())
+    on = reducer(off, WyomingSetSatelliteEnabledAction(enabled=True)).state
+
+    # A plain state, not a ``CompleteReducerResult``, means no action.
+    for state, action in (
+        (off, WyomingSetSatelliteEnabledAction(enabled=False)),
+        (on, WyomingSetSatelliteEnabledAction(enabled=True)),
+        (
+            on,
+            WyomingReportSatelliteStatusAction(
+                status=WyomingSatelliteStatus.CONNECTED,
+            ),
+        ),
+        (
+            on,
+            WyomingReportSatelliteStatusAction(
+                status=WyomingSatelliteStatus.LISTENING,
+            ),
+        ),
+    ):
+        assert isinstance(reducer(state, action), WyomingState)
 
 
 def test_added_policies_are_normalized_and_invalid_ones_rejected() -> None:

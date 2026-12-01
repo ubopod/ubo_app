@@ -458,7 +458,7 @@ class WakePhraseTriggerSource(AssistantTriggerSource):
     """Listening was triggered by a recognised wake phrase."""
 
     phrase: str
-    detector: str = 'vosk'
+    detector: str = ''
     mode: WakeMode | None = None
     """Which wake slot matched, so policies can key on mode not literal text."""
 
@@ -527,8 +527,8 @@ class StopTalkingPhraseStopReason(AssistantStopReason):
 
     Distinct from :class:`EndOfTurnPhraseStopReason` (which is detected inside
     the Pipecat pipeline by the configured end-of-turn phrases) — this reason
-    fires when the Vosk-side always-on stop phrase ("okay enough" by default)
-    is heard and the user wants to fully exit the interaction.
+    fires when a wake engine hears the user's always-on stop word and the user
+    wants to fully exit the interaction.
 
     Carries the exact phrase that matched and the engine that detected it, so
     consumers can branch on source.

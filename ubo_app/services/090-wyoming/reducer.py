@@ -7,6 +7,10 @@ from typing import TYPE_CHECKING
 
 from redux import CompleteReducerResult, InitAction, InitializationActionError
 
+from ubo_app.store.services.speech_recognition import (
+    SpeechRecognitionSetWakeModeEnabledAction,
+    WakeMode,
+)
 from ubo_app.store.services.wyoming import (
     WyomingAccessPolicy,
     WyomingAction,
@@ -31,7 +35,11 @@ if TYPE_CHECKING:
 def reducer(
     state: WyomingState | None,
     action: WyomingAction | InitAction,
-) -> ReducerResult[WyomingState, WyomingAction, WyomingEvent]:
+) -> ReducerResult[
+    WyomingState,
+    WyomingAction | SpeechRecognitionSetWakeModeEnabledAction,
+    WyomingEvent,
+]:
     """Apply Wyoming settings and runtime reports without side effects."""
     if state is None:
         if isinstance(action, InitAction):
@@ -40,7 +48,20 @@ def reducer(
 
     match action:
         case WyomingSetSatelliteEnabledAction(enabled=enabled):
-            return replace(state, is_satellite_enabled=enabled)
+            if enabled == state.is_satellite_enabled:
+                # Not a change, so don't override the wake mode's own switch.
+                return state
+            # The wake mode follows the satellite, so Ubo doesn't listen for a
+            # wake word that has nowhere to send the user's voice.
+            return CompleteReducerResult(
+                state=replace(state, is_satellite_enabled=enabled),
+                actions=[
+                    SpeechRecognitionSetWakeModeEnabledAction(
+                        mode=WakeMode.HOME_ASSISTANT,
+                        enabled=enabled,
+                    ),
+                ],
+            )
         case WyomingSetEnginesEnabledAction(enabled=enabled):
             return replace(state, is_engines_enabled=enabled)
         case WyomingAddAccessPolicyAction(kind=kind, value=value):

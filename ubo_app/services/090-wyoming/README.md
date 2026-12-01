@@ -53,11 +53,14 @@ voices.
 
 ## Wake word
 
-The satellite detects its wake word **on-device**, using the Pod's own Vosk and
-OpenWakeWord engines. Configure it under **Settings → Speech Recognition → Wake
-Up → Phrases → Home Assistant**; a fresh install ships one Vosk phrase (`hey home
-assistant`, overridable with `UBO_HOME_ASSISTANT_WAKE_PHRASE`). An upgrade keeps
-its existing wake configuration, so add the phrase there manually.
+The satellite detects its wake word **on-device**, using the Pod's own
+OpenWakeWord and microWakeWord engines. Configure it under **Settings → Assistant
+→ Wake Up → Phrases → Home Assistant**. A fresh install already has
+microWakeWord's "Okay Nabu" there, but Home Assistant mode starts **off**.
+Turning the satellite on or off does the same to the mode. You can also switch
+the mode there without changing the satellite; that choice lasts until the
+satellite is next turned on or off. An upgrade keeps its saved mode and wake words
+and doesn't add "Okay Nabu", so add a wake word there if it has none.
 
 Consequences worth knowing:
 
@@ -75,8 +78,8 @@ Consequences worth knowing:
   on-device assistant, so a command must follow the wake word rather than run
   into it.
 - **The LED ring is green while Home Assistant is listening**, and dark again as
-  soon as the command ends — a different colour from the blue the on-device
-  voice-shortcut listener uses, so the ring says which one has the microphone.
+  soon as the command ends — unlike the on-device assistant's rainbow, so the
+  ring says which one has the microphone.
   Every exit from an utterance (end of command, error, timeout, pause, dropped
   connection) darkens it, so a lit ring always means something is listening.
 
