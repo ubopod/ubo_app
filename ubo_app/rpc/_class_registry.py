@@ -192,6 +192,7 @@ CLASS_REGISTRY: dict[str, str] = {
     'CloseApplicationAction': 'ubo_app.store.core.types.actions',
     'CloseInstructionAction': 'ubo_app.store.core.types.actions',
     'ConnectionState': 'ubo_app.store.services.wifi',
+    'CustomLLMModel': 'ubo_app.store.services.assistant',
     'DeregisterRegularAppAction': 'ubo_app.store.core.types.actions',
     'DesktopTriggerSource': 'ubo_app.store.services.assistant',
     'DisplayAction': 'ubo_app.store.services.display',

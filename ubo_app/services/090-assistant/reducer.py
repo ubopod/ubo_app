@@ -97,6 +97,7 @@ from ubo_app.store.services.assistant import (
     AssistantTTSName,
     AssistantUpdateProvidersAction,
     AssistantVoiceChangedEvent,
+    CustomLLMModel,
     ElevenLabsVoiceEntry,
     GenericLLMProvider,
     MoonshineDownloadedModels,
@@ -254,6 +255,21 @@ def reducer(
                     llm_name: action.model,
                 },
             )
+            if action.custom_models is not None:
+                new_state = replace(
+                    new_state,
+                    custom_llm_models=(
+                        *(
+                            entry
+                            for entry in state.custom_llm_models
+                            if entry.llm_name != llm_name
+                        ),
+                        *(
+                            CustomLLMModel(llm_name=llm_name, model=model)
+                            for model in dict.fromkeys(action.custom_models)
+                        ),
+                    ),
+                )
             return CompleteReducerResult(
                 state=new_state,
                 events=[

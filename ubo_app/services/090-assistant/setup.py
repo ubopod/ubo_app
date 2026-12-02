@@ -14,9 +14,12 @@ if TYPE_CHECKING:
     from redux import BaseAction
 
     from ubo_app.engines.abstraction.ai_provider_mixin import AIProviderMixin
+    from ubo_app.store.services.assistant import CustomLLMModel
     from ubo_app.store.services.localization import LanguageCode
 
 import playback_policy
+from custom_models import add_custom_model, custom_models_of
+from custom_models import delete_action as delete_custom_model_action
 from engines_registry import (
     IMAGE_GENERATOR_ENGINES,
     LLM_ENGINES,
@@ -220,7 +223,6 @@ from ubo_app.utils.menu_items import (
     SELECTED_ITEM_PARAMETERS,
     UNSELECTED_ITEM_PARAMETERS,
     ItemParameters,
-    build_selection_menu,
 )
 from ubo_app.utils.persistent_store import register_persistent_store
 
@@ -414,6 +416,15 @@ def _register_persistent_stores() -> None:
             [
                 {'id': voice.id, 'label': voice.label}
                 for voice in state.assistant.elevenlabs_voices
+            ],
+        ),
+    )
+    register_persistent_store(
+        'assistant:custom_llm_models',
+        lambda state: json.dumps(
+            [
+                {'llm_name': entry.llm_name.value, 'model': entry.model}
+                for entry in state.assistant.custom_llm_models
             ],
         ),
     )
@@ -1568,13 +1579,19 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
         lambda state: (
             state.assistant.selected_models,
             state.assistant.provider_setup_status,
+            state.assistant.custom_llm_models,
         ),
     )
     def llm_model_pickers(
-        data: tuple[dict[AssistantLLMName, str], dict[str, bool]],
+        data: tuple[
+            dict[AssistantLLMName, str],
+            dict[str, bool],
+            tuple[CustomLLMModel, ...],
+        ],
     ) -> None:
         """Build per-provider model-selection submenus."""
         selected_models = data[0]
+        custom_llm_models = data[2]
 
         for action_id in _llm_model_select_action_ids:
             unregister_action(action_id)
@@ -1589,9 +1606,10 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
                 llm_name,
                 DEFAULT_MODELS.get(llm_name, ''),
             )
+            custom_models = custom_models_of(custom_llm_models, llm_name)
 
-            options: list[tuple[str, str, str]] = []
-            for model in curated:
+            items: list[MenuItemData] = []
+            for model in dict.fromkeys((*curated, *custom_models)):
                 action_id = f'assistant:select-llm-model:{llm_name.value}:{model}'
                 _llm_model_select_action_ids.append(action_id)
                 register_action(
@@ -1607,16 +1625,77 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
                     ),
                     allow_reregister=True,
                 )
-                options.append((model, model, action_id))
+                parameters = (
+                    SELECTED_ITEM_PARAMETERS
+                    if model == selected_model
+                    else UNSELECTED_ITEM_PARAMETERS
+                )
+                items.append(
+                    MenuItemData(
+                        key=model,
+                        label=model,
+                        icon=parameters['icon'],
+                        background_color=parameters.get('background_color'),
+                        action_id=action_id,
+                    ),
+                )
+
+            add_action_id = f'assistant:llm:add-model:{llm_name.value}'
+            _llm_model_select_action_ids.append(add_action_id)
+            register_action(
+                add_action_id,
+                lambda ln=llm_name: (create_task(add_custom_model(ln)), None)[1],
+                allow_reregister=True,
+            )
+            items.append(
+                MenuItemData(
+                    key='add-model',
+                    label='Add Custom Model',
+                    icon='󰐕',
+                    action_id=add_action_id,
+                ),
+            )
+
+            for model in custom_models:
+                delete_action_id = (
+                    f'assistant:llm:delete-model:{llm_name.value}:{model}'
+                )
+                _register_delete_prompt(
+                    delete_action_id=delete_action_id,
+                    confirm_action_id=(
+                        f'assistant:llm:confirm-delete-model:{llm_name.value}:{model}'
+                    ),
+                    title='Delete Model',
+                    prompt=f'Remove "{model}" from the list?',
+                    action=delete_custom_model_action(
+                        llm_name=llm_name,
+                        model=model,
+                        selected_model=selected_model,
+                        default_model=DEFAULT_MODELS.get(llm_name, ''),
+                        custom_models=custom_models,
+                    ),
+                    tracker=_llm_model_select_action_ids,
+                )
+                items.append(
+                    MenuItemData(
+                        key=f'delete:{model}',
+                        label=f'Delete {model}',
+                        icon='󰆴',
+                        color=DANGER_COLOR,
+                        action_id=delete_action_id,
+                    ),
+                )
 
             engine_label = getattr(engine, 'label', llm_name.value)
-            build_selection_menu(
-                options=options,
-                selected_key=selected_model,
-                menu_id=f'assistant:llm:models:{llm_name.value}',
-                title='Select Model',
-                heading=engine_label,
-                sub_heading=f'Pick a model for {engine_label}.',
+            store.dispatch(
+                UpdateDynamicMenuAction(
+                    menu_id=f'assistant:llm:models:{llm_name.value}',
+                    title='Select Model',
+                    heading=engine_label,
+                    sub_heading=f'Pick a model for {engine_label}.',
+                    items=tuple(items),
+                    placeholder='',
+                ),
             )
 
     _ollama_categories_action_ids: list[str] = []
@@ -3426,7 +3505,10 @@ async def init_service() -> None:  # noqa: PLR0915
     for _llm_name in LLM_ENGINES:
         register_menu_content_dependency(
             f'assistant:llm:models:{_llm_name.value}',
-            lambda s, ln=_llm_name: s.assistant.selected_models.get(ln, ''),
+            lambda s, ln=_llm_name: (
+                s.assistant.selected_models.get(ln, ''),
+                custom_models_of(s.assistant.custom_llm_models, ln),
+            ),
         )
     # Provider-detail menus depend on the provider's setup status (so the
     # "Update" / "Delete" rows refresh) and the active model for the

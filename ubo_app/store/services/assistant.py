@@ -108,6 +108,25 @@ REPLACED_MODELS = {
 }
 
 
+class CustomLLMModel(Immutable):
+    """A model name the user typed in for one LLM provider."""
+
+    llm_name: AssistantLLMName
+    model: str
+
+
+def _load_custom_llm_models(value: str) -> tuple[CustomLLMModel, ...]:
+    """Load the user's custom LLM model names from persistent storage."""
+    models: list[CustomLLMModel] = []
+    for entry in json.loads(value):
+        try:
+            llm_name = AssistantLLMName(entry['llm_name'])
+        except ValueError:
+            continue
+        models.append(CustomLLMModel(llm_name=llm_name, model=entry['model']))
+    return tuple(models)
+
+
 def _load_selected_models(value: str) -> dict[AssistantLLMName, str]:
     """Load selected LLM models from persistent storage."""
     try:
@@ -761,10 +780,16 @@ class AssistantSetSelectedImageGeneratorAction(AssistantAction):
 
 
 class AssistantSetSelectedModelAction(AssistantAction):
-    """Action to set the selected model."""
+    """Action to set the selected model.
+
+    When ``custom_models`` is set, it also replaces the provider's list of custom
+    model names, so adding or deleting one and selecting happen in one step.
+    """
 
     model: str
     llm_name: AssistantLLMName | None = None
+    # Appended last so the gRPC field numbers before it don't change.
+    custom_models: tuple[str, ...] | None = None
 
 
 class AssistantSetSelectedVoiceAction(AssistantAction):
@@ -1718,5 +1743,14 @@ class AssistantState(Immutable):
     active_system_prompt: str = field(
         default_factory=lambda: compose_active_system_prompt(
             persisted_system_prompts(),
+        ),
+    )
+    # Model names the user typed in, offered next to each provider's curated
+    # models. Last field, so the gRPC field numbers before it don't change.
+    custom_llm_models: tuple[CustomLLMModel, ...] = field(
+        default_factory=lambda: read_from_persistent_store(
+            'assistant:custom_llm_models',
+            default=(),
+            mapper=_load_custom_llm_models,
         ),
     )
