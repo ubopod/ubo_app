@@ -6,6 +6,7 @@
     "active_policy": null,
     "active_source": null,
     "active_system_prompt": "",
+    "custom_llm_models": [],
     "elevenlabs_available_voices": [],
     "elevenlabs_voices": [],
     "generic_llm_providers": [],
