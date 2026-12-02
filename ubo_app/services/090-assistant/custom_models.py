@@ -2,7 +2,8 @@
 
 A typed name is tested with one short completion through the assistant
 subprocess (the same one-shot pipeline other services use over gRPC) before it
-is saved, so a typo or a model the API key can't use is caught up front.
+is saved, so a typo, a model the API key can't use, or a model that rejects
+tools is caught up front.
 """
 
 from __future__ import annotations
@@ -127,6 +128,9 @@ async def probe_llm_model(llm_name: AssistantLLMName, model: str) -> str | None:
                 llm_provider=llm_name,
                 llm_model=model,
                 system_prompt=_PROBE_SYSTEM_PROMPT,
+                # Live conversations always send tools, and some models reject
+                # them (e.g. with reasoning on), so the test sends one too.
+                include_test_tool=True,
             ),
         )
         try:

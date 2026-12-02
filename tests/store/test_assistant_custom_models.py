@@ -150,6 +150,28 @@ def test_deleting_the_selected_model_falls_back_to_the_default(
     assert (other.model, other.custom_models) == ('a', ('a',))
 
 
+def test_the_test_tool_flag_reaches_the_pipeline_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The subprocess only sees the event, so the flag must be carried over."""
+    reducer = _load(monkeypatch, 'reducer').reducer
+    names = reducer.__globals__
+    run = names['AssistantRunPipelineAction']
+    llm_stage = names['AssistantPipelineStage'].LLM
+    state = reducer(None, names['InitAction']())
+
+    events = {
+        flag: reducer(
+            state,
+            run(session_id='s', stages=[llm_stage], include_test_tool=flag),
+        ).events[0]
+        for flag in (False, True)
+    }
+
+    assert events[False].include_test_tool is False
+    assert events[True].include_test_tool is True
+
+
 # --- Persistence and the wire --------------------------------------------------
 
 
@@ -270,6 +292,7 @@ async def _start_probe(
     assert request.llm_model == 'gpt-x'
     assert request.llm_provider == custom_models.AssistantLLMName.OPENAI
     assert request.stages == [custom_models.AssistantPipelineStage.LLM]
+    assert request.include_test_tool
     return task, request.session_id
 
 

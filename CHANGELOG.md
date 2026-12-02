@@ -24,11 +24,14 @@ cycle.
   from Manage → provider → Model → Add Custom Model. The name is typed in the web
   UI and tested with one short completion before it is saved; if the test fails,
   the provider's error is shown with Try Again, Use Anyway and Cancel. The test
-  sends no tools, so a model that can't use tools still passes it
+  sends one harmless tool, as live conversations always send tools, so a model
+  that rejects them fails the test instead of the first conversation
 - feat(assistant): `AssistantSetSelectedModelAction` gains an optional
   `custom_models` field that replaces the provider's custom list, and
-  `AssistantState` gains `custom_llm_models`. Both are appended, so no existing
-  gRPC field or oneof tag changes
+  `AssistantState` gains `custom_llm_models`. `AssistantRunPipelineAction` and
+  `AssistantRunPipelineEvent` gain `include_test_tool`, which gives a one-shot
+  LLM request the test tool. All are appended, so no existing gRPC field or oneof
+  tag changes
 - feat(speech-recognition)!: remove Vosk as a wake-word and stop-phrase engine — it
   was inaccurate and decoded the microphone continuously. Vosk still handles voice
   shortcuts and speech-to-text, and now only decodes while a shortcut can be

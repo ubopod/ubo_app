@@ -1261,6 +1261,12 @@ class AssistantRunPipelineAction(AssistantAction):
     enable_tools: bool = False
     play_locally: bool = True
     """Whether audio this pipeline produces is played on the device speaker."""
+    include_test_tool: bool = False
+    """Give the LLM one harmless tool, so a model that can't take tools fails.
+
+    Used to test a model before it is saved. Appended last to keep the existing
+    proto field numbers.
+    """
 
 
 class AssistantCancelRequestAction(AssistantAction):
@@ -1482,6 +1488,7 @@ class AssistantRunPipelineEvent(AssistantEvent):
     # session's audio belongs on the speaker — a frame only identifies its
     # session, not the request that asked for it.
     play_locally: bool = True
+    include_test_tool: bool = False
 
 
 class AssistantCancelRequestEvent(AssistantEvent):
