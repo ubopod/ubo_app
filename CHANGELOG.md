@@ -6,6 +6,11 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- fix(assistant): the OpenAI LLM provider uses the Responses API instead of Chat
+  Completions, in conversations and one-shot requests. Newer models such as
+  `gpt-6-luna` reject function tools with reasoning on Chat Completions, so every
+  conversation with them failed. Reasoning models pipecat lists get their lowest
+  reasoning effort; other models run at OpenAI's default
 - chore(assistant): upgrade pipecat-ai from 1.4.0 to 1.17.0 (with mcp 2, aiohttp
   3.14 and anthropic 1.x; openai stays below 3). Fixes memory growth in the
   service switchers over long sessions and halves import time. Behaviour changes:

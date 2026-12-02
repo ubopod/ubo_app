@@ -35,6 +35,7 @@ from pipecat.services.llm_service import (
 from pipecat.services.mistral.llm import MistralLLMService
 from pipecat.services.ollama.llm import OLLamaLLMService
 from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.services.openai.responses.llm import OpenAIResponsesHttpLLMService
 from pipecat.services.openrouter.llm import OpenRouterLLMService
 from pipecat.services.qwen.llm import QwenLLMService
 from pipecat.services.xai.llm import GrokLLMService
@@ -59,6 +60,7 @@ from ubo_bindings.ubo.v1 import (
 from ubo_assistant.anthropic_llm import create_anthropic_service
 from ubo_assistant.constants import IS_RPI
 from ubo_assistant.image_frame import ImageGenFrame
+from ubo_assistant.openai_llm import create_openai_service
 from ubo_assistant.switch import UboLLMSwitchService, make_empty_llm_settings
 
 if TYPE_CHECKING:
@@ -655,15 +657,15 @@ class UboLLMService(UboLLMSwitchService):
             self._config.selected_models.get(service_id) or _DEFAULT_MODELS[service_id]
         )
 
-    def _create_openai_service(self) -> OpenAILLMService | None:
+    def _create_openai_service(self) -> OpenAIResponsesHttpLLMService | None:
         """Create OpenAI LLM service if API key is provided."""
         if not self._config.openai_api_key:
             return None
 
         try:
-            return OpenAILLMService(
+            return create_openai_service(
                 api_key=self._config.openai_api_key,
-                settings=OpenAILLMService.Settings(model=self._resolve_model('openai')),
+                model=self._resolve_model('openai'),
             )
         except Exception:
             logger.exception('Error while initializing OpenAI LLM')

@@ -256,12 +256,9 @@ def _construct_cloud_llm(
     api_key: str,
 ) -> LLMService[Any] | None:
     if provider_id == 'openai':
-        from pipecat.services.openai.llm import OpenAILLMService
+        from ubo_assistant.openai_llm import create_openai_service
 
-        return OpenAILLMService(
-            api_key=api_key,
-            settings=OpenAILLMService.Settings(model=model),
-        )
+        return create_openai_service(api_key=api_key, model=model)
     if provider_id == 'grok':
         from pipecat.services.xai.llm import GrokLLMService
 
