@@ -11,26 +11,27 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 from mcp import ClientSession
 from mcp.client.session_group import StreamableHttpParameters
-from mcp.client.streamable_http import streamablehttp_client
-from mcp.shared.exceptions import McpError
+from mcp.shared.exceptions import MCPError
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
-from pipecat.services.mcp_service import MCPClient
+from pipecat.services.mcp_service import (
+    MCPClient,
+    _streamable_http_transport,  # pyright: ignore[reportPrivateUsage]
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from anyio.streams.memory import (
-        MemoryObjectReceiveStream,
-        MemoryObjectSendStream,
-    )
     from mcp import types
+
+    # mcp 2 types a session's streams with these protocols and exports them
+    # from no public module.
+    from mcp.shared._stream_protocols import ReadStream, WriteStream
     from mcp.shared.message import SessionMessage
     from pipecat.services.llm_service import LLMService
 
@@ -42,9 +43,10 @@ if TYPE_CHECKING:
 GATEWAY_REQUEST_TIMEOUT_SECONDS = 60.0
 GATEWAY_CONNECT_ATTEMPTS = 3
 GATEWAY_CONNECT_RETRY_DELAY_SECONDS = 2.0
-# mcp's streamable HTTP client turns the gateway's 404 for an unknown session id
-# into this error.
-SESSION_TERMINATED_MESSAGE = 'Session terminated'
+# The gateway answers 404 for a session id it no longer knows. mcp's streamable
+# HTTP client passes on the gateway's own JSON-RPC error ("Session not found")
+# and uses "Session terminated" when the 404 carries none.
+SESSION_LOST_MESSAGES = frozenset({'Session not found', 'Session terminated'})
 
 
 class GatewaySession(ClientSession):
@@ -52,8 +54,8 @@ class GatewaySession(ClientSession):
 
     def __init__(
         self,
-        read_stream: MemoryObjectReceiveStream[SessionMessage | Exception],
-        write_stream: MemoryObjectSendStream[SessionMessage],
+        read_stream: ReadStream[SessionMessage | Exception],
+        write_stream: WriteStream[SessionMessage],
         *,
         on_session_lost: Callable[[], None],
     ) -> None:
@@ -61,7 +63,7 @@ class GatewaySession(ClientSession):
         super().__init__(
             read_stream,
             write_stream,
-            read_timeout_seconds=timedelta(seconds=GATEWAY_REQUEST_TIMEOUT_SECONDS),
+            read_timeout_seconds=GATEWAY_REQUEST_TIMEOUT_SECONDS,
         )
         self._on_session_lost = on_session_lost
 
@@ -75,8 +77,8 @@ class GatewaySession(ClientSession):
         """Call a tool, reporting a session the gateway has ended."""
         try:
             return await super().call_tool(name, arguments, *args, **kwargs)
-        except McpError as error:
-            if error.error.message == SESSION_TERMINATED_MESSAGE:
+        except MCPError as error:
+            if error.error.message in SESSION_LOST_MESSAGES:
                 self._on_session_lost()
             raise
 
@@ -86,7 +88,7 @@ class GatewayMCPClient(MCPClient):
 
     Pipecat builds its ``ClientSession`` without a request deadline and offers
     no way to pass one, so ``start`` is its streamable HTTP branch with the
-    session class swapped.
+    session class swapped, opening the transport with pipecat's own helper.
     """
 
     def __init__(
@@ -97,12 +99,11 @@ class GatewayMCPClient(MCPClient):
         on_session_lost: Callable[[], None],
     ) -> None:
         """Initialize the client for the gateway at ``url``."""
-        super().__init__(
-            server_params=StreamableHttpParameters(
-                url=url,
-                headers={'Authorization': f'Bearer {token}'},
-            ),
+        self._gateway_params = StreamableHttpParameters(
+            url=url,
+            headers={'Authorization': f'Bearer {token}'},
         )
+        super().__init__(server_params=self._gateway_params)
         self._on_session_lost = on_session_lost
 
     async def start(self) -> None:
@@ -111,8 +112,8 @@ class GatewayMCPClient(MCPClient):
             return
         exit_stack = AsyncExitStack()
         try:
-            read_stream, write_stream, _ = await exit_stack.enter_async_context(
-                streamablehttp_client(**self._server_params.model_dump()),
+            read_stream, write_stream = await exit_stack.enter_async_context(
+                _streamable_http_transport(self._gateway_params),
             )
             session = await exit_stack.enter_async_context(
                 GatewaySession(

@@ -391,6 +391,9 @@ async def _build_tts(  # noqa: C901, PLR0912
             sample_rate=24000,
             model='eleven_turbo_v2_5',
             enable_logging=True,
+            # Pipecat 1.4.0's default: hold frames until a turn's audio has
+            # played, instead of synthesizing the next turn concurrently.
+            pause_frame_processing=True,
         )
 
     if provider_id == 'rime':

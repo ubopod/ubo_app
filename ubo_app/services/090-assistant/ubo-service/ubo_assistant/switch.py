@@ -95,6 +95,9 @@ def make_empty_llm_settings() -> LLMSettings:
         seed=None,
         filter_incomplete_user_turns=None,
         user_turn_completion_config=None,
+        # pipecat's own defaults for these (``LLMService.__init__``).
+        use_provider_thinking_default=False,
+        extensions=[],
     )
 
 

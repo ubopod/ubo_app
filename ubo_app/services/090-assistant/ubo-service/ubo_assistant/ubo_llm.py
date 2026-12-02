@@ -23,6 +23,7 @@ from pipecat.frames.frames import (
     UserImageRequestFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
+from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.cerebras.llm import CerebrasLLMService
 from pipecat.services.deepseek.llm import DeepSeekLLMService
 from pipecat.services.google.vertex.llm import GoogleVertexLLMService
@@ -55,10 +56,7 @@ from ubo_bindings.ubo.v1 import (
     SpeechRecognitionRunCommandAction,
 )
 
-from ubo_assistant.anthropic_llm import (
-    UboAnthropicLLMService,
-    create_anthropic_service,
-)
+from ubo_assistant.anthropic_llm import create_anthropic_service
 from ubo_assistant.constants import IS_RPI
 from ubo_assistant.image_frame import ImageGenFrame
 from ubo_assistant.switch import UboLLMSwitchService, make_empty_llm_settings
@@ -172,7 +170,13 @@ class GenericLLMProxy(LLMService):
         self._processor_setup: FrameProcessorSetup | None = None
         self._start_frame: StartFrame | None = None
         self._registered_functions: list[
-            tuple[str | None, FunctionCallHandler, bool | None, float | None]
+            tuple[
+                str | None,
+                FunctionCallHandler,
+                bool | None,
+                float | None,
+                bool | None,
+            ]
         ] = []
 
     @property
@@ -200,6 +204,7 @@ class GenericLLMProxy(LLMService):
         *,
         cancel_on_interruption: bool | None = True,
         timeout_secs: float | None = None,
+        cancellable_by_llm: bool | None = None,
     ) -> None:
         """Register a function on the proxy and current underlying service."""
         super().register_function(
@@ -207,9 +212,16 @@ class GenericLLMProxy(LLMService):
             handler,
             cancel_on_interruption=cancel_on_interruption,
             timeout_secs=timeout_secs,
+            cancellable_by_llm=cancellable_by_llm,
         )
         self._registered_functions.append(
-            (function_name, handler, cancel_on_interruption, timeout_secs),
+            (
+                function_name,
+                handler,
+                cancel_on_interruption,
+                timeout_secs,
+                cancellable_by_llm,
+            ),
         )
         if self._service is not None:
             self._service.register_function(
@@ -217,6 +229,7 @@ class GenericLLMProxy(LLMService):
                 handler,
                 cancel_on_interruption=cancel_on_interruption,
                 timeout_secs=timeout_secs,
+                cancellable_by_llm=cancellable_by_llm,
             )
 
     async def set_service(self, service: LLMService[Any] | None) -> None:
@@ -234,12 +247,14 @@ class GenericLLMProxy(LLMService):
             handler,
             cancel_on_interruption,
             timeout_secs,
+            cancellable_by_llm,
         ) in self._registered_functions:
             self._service.register_function(
                 function_name,
                 handler,
                 cancel_on_interruption=cancel_on_interruption,
                 timeout_secs=timeout_secs,
+                cancellable_by_llm=cancellable_by_llm,
             )
         if self._processor_setup is not None:
             await self._service.setup(self._processor_setup)
@@ -686,7 +701,7 @@ class UboLLMService(UboLLMSwitchService):
             logger.exception('Error while initializing Cerebras LLM')
             return None
 
-    def _create_anthropic_service(self) -> UboAnthropicLLMService | None:
+    def _create_anthropic_service(self) -> AnthropicLLMService | None:
         """Create Anthropic LLM service if API key is provided."""
         if not self._config.anthropic_api_key:
             return None
@@ -874,6 +889,7 @@ class UboLLMService(UboLLMSwitchService):
         *,
         cancel_on_interruption: bool | None = True,
         timeout_secs: float | None = None,
+        cancellable_by_llm: bool | None = None,
     ) -> None:
         """Register a function with all underlying LLM services.
 
@@ -887,6 +903,7 @@ class UboLLMService(UboLLMSwitchService):
                 handler,
                 cancel_on_interruption=cancel_on_interruption,
                 timeout_secs=timeout_secs,
+                cancellable_by_llm=cancellable_by_llm,
             )
 
     async def draw_image(self, params: FunctionCallParams) -> None:

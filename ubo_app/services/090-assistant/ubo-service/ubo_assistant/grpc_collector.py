@@ -85,11 +85,11 @@ class GRPCTerminalCollector(FrameProcessor):
         # Per-input-rate resamplers used to normalize TTS audio to the device
         # rate before dispatch (mirrors ubo_output_transport).
         self._resamplers: dict[int, BaseAudioResampler] = {}
-        # Per-rate carry of a trailing partial int16 sample. The soxr resampler
+        # Per-rate carry of a trailing partial int16 sample. The stream resampler
         # reads the bytes as int16, so an odd-length chunk — a sample split across
-        # two websocket frames, as Rime occasionally emits — would raise "buffer
-        # size must be a multiple of element size". We resample only whole samples
-        # and carry the leftover byte(s) into the next chunk.
+        # two websocket frames, as Rime occasionally emits — is misaligned (soxr
+        # raised "buffer size must be a multiple of element size"). We resample
+        # only whole samples and carry the leftover byte(s) into the next chunk.
         self._resample_remainder: dict[int, bytes] = {}
         # Set once the first output (or an error/last frame) is seen — used by the
         # request handler to know when a streaming STT has produced its transcription.
@@ -198,7 +198,8 @@ class GRPCTerminalCollector(FrameProcessor):
                 resampler = create_stream_resampler()
                 self._resamplers[rate] = resampler
             # Resample only whole int16 samples; carry any trailing partial sample
-            # (odd byte) into the next chunk so soxr never sees a misaligned buffer.
+            # (odd byte) into the next chunk so the resampler never sees a
+            # misaligned buffer.
             buffer = self._resample_remainder.get(rate, b'') + audio
             aligned = len(buffer) - len(buffer) % _PCM_SAMPLE_WIDTH
             self._resample_remainder[rate] = buffer[aligned:]

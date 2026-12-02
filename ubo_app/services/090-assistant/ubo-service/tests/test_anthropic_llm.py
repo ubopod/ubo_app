@@ -3,29 +3,30 @@
 
 from __future__ import annotations
 
+import asyncio
 import unittest
 from types import SimpleNamespace
 from typing import Any, cast
 
+from pipecat.adapters.llm.services.anthropic_adapter import AnthropicLLMAdapter
 from pipecat.processors.aggregators.llm_context import (
     LLMContext,
     LLMSpecificMessage,
 )
+from pipecat.services.anthropic.llm import AnthropicLLMService
 
-from ubo_assistant.anthropic_llm import (
-    UboAnthropicLLMAdapter,
-    UboAnthropicLLMService,
-    create_anthropic_service,
-)
+from ubo_assistant.anthropic_llm import create_anthropic_service
 from ubo_assistant.request_providers import _construct_cloud_llm
 from ubo_assistant.ubo_llm import UboLLMService
 
 
 def _convert(*messages: object) -> list[Any]:
     """Convert a conversation to what is sent to Anthropic."""
-    params = UboAnthropicLLMAdapter().get_llm_invocation_params(
-        LLMContext(cast('Any', list(messages))),
-        enable_prompt_caching=False,
+    params = asyncio.run(
+        AnthropicLLMAdapter().get_llm_invocation_params(
+            LLMContext(cast('Any', list(messages))),
+            enable_prompt_caching=False,
+        ),
     )
     return list(params['messages'])
 
@@ -39,7 +40,12 @@ def _thought(text: str) -> LLMSpecificMessage:
 
 
 class ThinkingBlockTests(unittest.TestCase):
-    """Thinking blocks go back to Claude unchanged."""
+    """Thinking blocks go back to Claude unchanged.
+
+    Pipecat 1.4.0 dropped the ``role`` of a thinking block with no text, which
+    failed the next request; pipecat fixed it, and these guard against a
+    regression.
+    """
 
     def test_empty_thinking_block_is_sent_back_before_the_reply(self) -> None:
         """The next turn must not fail, and must include the block."""
@@ -115,34 +121,35 @@ class CreateServiceTests(unittest.TestCase):
         """Other models use their default, and Claude Haiku 4.5 rejects effort.
 
         Claude Haiku 4.5 is no longer on the model list, but a one-shot request
-        can still ask for it.
+        can still ask for it. Pipecat would send Claude Haiku 5.5 ``low``.
         """
-        for model, extra in (
-            ('claude-sonnet-5-5', {'output_config': {'effort': 'low'}}),
-            ('claude-haiku-5-5', {}),
-            ('claude-haiku-4-5', {}),
-            ('claude-opus-4-7', {}),
+        for model, effort, provider_default in (
+            ('claude-sonnet-5-5', 'low', False),
+            ('claude-haiku-5-5', None, True),
+            ('claude-haiku-4-5', None, True),
+            ('claude-opus-4-7', None, True),
         ):
             with self.subTest(model=model):
                 service = create_anthropic_service(api_key='key', model=model)
+                settings = service._settings  # noqa: SLF001
 
-                self.assertEqual(service._settings.model, model)  # noqa: SLF001
-                self.assertEqual(service._settings.extra, extra)  # noqa: SLF001
-
-    def test_service_uses_our_adapter(self) -> None:
-        """Without it, conversations fail after an empty thinking block."""
-        service = create_anthropic_service(api_key='key', model='claude-sonnet-5-5')
-
-        self.assertIsInstance(service.get_llm_adapter(), UboAnthropicLLMAdapter)
+                self.assertEqual(settings.model, model)
+                self.assertEqual(settings.effort, effort)
+                self.assertEqual(
+                    settings.use_provider_thinking_default,
+                    provider_default,
+                )
 
     def test_one_shot_requests_use_our_service(self) -> None:
-        """One-shot requests get the fix."""
+        """One-shot requests get the same settings."""
         service = _construct_cloud_llm('anthropic', 'claude-sonnet-5-5', 'key')
 
-        self.assertIsInstance(service, UboAnthropicLLMService)
+        if not isinstance(service, AnthropicLLMService):
+            self.fail(f'expected AnthropicLLMService, got {service!r}')
+        self.assertEqual(service._settings.effort, 'low')  # noqa: SLF001
 
     def test_live_conversations_use_our_service(self) -> None:
-        """Live conversations get the fix."""
+        """Live conversations get the same settings."""
         llm = SimpleNamespace(
             _config=SimpleNamespace(anthropic_api_key='key'),
             _resolve_model=lambda _service_id: 'claude-sonnet-5-5',
@@ -152,7 +159,9 @@ class CreateServiceTests(unittest.TestCase):
             cast('UboLLMService', llm),
         )
 
-        self.assertIsInstance(service, UboAnthropicLLMService)
+        if not isinstance(service, AnthropicLLMService):
+            self.fail(f'expected AnthropicLLMService, got {service!r}')
+        self.assertEqual(service._settings.effort, 'low')  # noqa: SLF001
 
 
 if __name__ == '__main__':

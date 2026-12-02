@@ -39,7 +39,6 @@ from ubo_assistant.policy_watcher import _policy_message_to_context
 
 if TYPE_CHECKING:
     from pipecat.frames.frames import Frame
-    from pipecat.turns.types import ProcessFrameResult
     from ubo_bindings.client import UboRPCClient
 
     from ubo_assistant.policy_watcher import PolicyContext, PolicyWatcher
@@ -86,7 +85,7 @@ class UboPolicyAwareUserTurnStopStrategy(SpeechTimeoutUserTurnStopStrategy):
         else:
             self._user_speech_timeout = self._fallback_timeout
 
-    async def process_frame(self, frame: Frame) -> ProcessFrameResult:
+    async def process_frame(self, frame: Frame) -> None:
         """Delegate to the base strategy, observing interruptions/transcripts.
 
         Always delegates so the base keeps its accumulated ``_text`` current. An
@@ -97,12 +96,16 @@ class UboPolicyAwareUserTurnStopStrategy(SpeechTimeoutUserTurnStopStrategy):
         """
         if isinstance(frame, InterruptionFrame):
             self._cancel_release_settle()
-        result = await super().process_frame(frame)
+        await super().process_frame(frame)
         if isinstance(frame, TranscriptionFrame) and self._release_settle_task:
             self._transcript_event.set()
-        return result
 
-    async def trigger_user_turn_stopped(self) -> None:
+    async def report_user_turn_stopped(
+        self,
+        *,
+        enable_user_speaking_frames: bool | None = None,
+        confirms_speculation: bool = False,
+    ) -> None:
         """Complete the turn on silence, unless this is a held manual session.
 
         While a push-to-talk session is still listening, silence-driven
@@ -118,7 +121,10 @@ class UboPolicyAwareUserTurnStopStrategy(SpeechTimeoutUserTurnStopStrategy):
             return
 
         captured_timeout = self._user_speech_timeout
-        await super().trigger_user_turn_stopped()
+        await super().report_user_turn_stopped(
+            enable_user_speaking_frames=enable_user_speaking_frames,
+            confirms_speculation=confirms_speculation,
+        )
 
         policy = self._policy_watcher.context
         if (
@@ -147,11 +153,11 @@ class UboPolicyAwareUserTurnStopStrategy(SpeechTimeoutUserTurnStopStrategy):
 
         Called by :class:`~ubo_assistant.end_of_turn.EndOfTurnPhraseDetector`
         when the user's transcript ends with one of the policy's end phrases.
-        Unconditionally invokes the parent's ``trigger_user_turn_stopped`` so the
+        Unconditionally invokes the parent's ``report_user_turn_stopped`` so the
         user aggregator emits ``UserStoppedSpeakingFrame`` and pushes the
         accumulated context to the LLM, regardless of policy.
         """
-        await super().trigger_user_turn_stopped()
+        await super().report_user_turn_stopped()
 
     def _on_listening_changed(self, results: list) -> None:
         """Latch manual sessions on start; flush manual sessions on release.
@@ -221,7 +227,7 @@ class UboPolicyAwareUserTurnStopStrategy(SpeechTimeoutUserTurnStopStrategy):
     async def _flush_manual_turn(self) -> None:
         """Flush the accumulated push-to-talk turn to the LLM.
 
-        Bypasses the manual gate in :meth:`trigger_user_turn_stopped` via
+        Bypasses the manual gate in :meth:`report_user_turn_stopped` via
         ``super()`` and does NOT re-dispatch ``AssistantStopListeningAction`` —
         listening already ended (that edge is what triggered this). No-ops when
         nothing was captured (e.g. an interrupted / empty hold).
@@ -230,7 +236,7 @@ class UboPolicyAwareUserTurnStopStrategy(SpeechTimeoutUserTurnStopStrategy):
             logger.debug('Manual release settle: nothing captured, not flushing')
             return
         logger.info('Manual (PTT) release: flushing accumulated turn to the LLM')
-        await super().trigger_user_turn_stopped()
+        await super().report_user_turn_stopped()
 
     async def cleanup(self) -> None:
         """Unsubscribe from the watcher and autorun, cancel pending settle."""

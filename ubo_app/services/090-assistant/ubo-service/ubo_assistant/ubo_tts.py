@@ -153,8 +153,8 @@ class GenericTTSProxy(TTSService):
 
     def __init__(self) -> None:
         """Initialize the proxy with no underlying service yet."""
-        # `voice` is annotated `str | _NotGiven`, but Pipecat treats None as
-        # "unset" in store mode and the runtime check only rejects _NotGiven.
+        # `voice` is annotated `str | NotGiven`, but Pipecat treats None as
+        # "unset" in store mode and the runtime check only rejects NotGiven.
         super().__init__(
             settings=TTSSettings(model=None, voice=None, language=None),  # pyright: ignore[reportArgumentType]
         )
@@ -328,9 +328,9 @@ class UboTTSService(UboSwitchService[TTSService], TTSService):
             self,
             client=client,
             selector=selector,
-            # `voice` is annotated `str | _NotGiven`, but pipecat's docstring
+            # `voice` is annotated `str | NotGiven`, but pipecat's docstring
             # says to use None for unsupported fields in store mode and the
-            # runtime check (`validate_complete`) only rejects _NotGiven.
+            # runtime check (`validate_complete`) only rejects NotGiven.
             settings=TTSSettings(model=None, voice=None, language=None),  # pyright: ignore[reportArgumentType]
         )
 
@@ -567,6 +567,9 @@ class UboTTSService(UboSwitchService[TTSService], TTSService):
                 sample_rate=24000,
                 model='eleven_turbo_v2_5',
                 enable_logging=True,
+                # Pipecat 1.4.0's default: hold frames until a turn's audio has
+                # played, instead of synthesizing the next turn concurrently.
+                pause_frame_processing=True,
             )
         except Exception:
             logger.exception('Error while initializing ElevenLabs TTS')

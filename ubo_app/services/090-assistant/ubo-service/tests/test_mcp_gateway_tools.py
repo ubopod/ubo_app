@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal
 import anyio
 import pytest
 from mcp import types
-from mcp.shared.exceptions import McpError
+from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 from pipecat.services.llm_service import LLMService
 from pipecat.services.settings import LLMSettings
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
         MemoryObjectSendStream,
     )
 
-GatewayMode = Literal['answer', 'hang', 'terminated']
+GatewayMode = Literal['answer', 'hang', 'terminated', 'not_found']
 GATEWAY_TOOL = 'brave_web_search'
 # Generous bound for a test that must *finish*; the bug made it hang forever.
 TEST_DEADLINE_SECONDS = 10
@@ -40,9 +40,7 @@ TEST_DEADLINE_SECONDS = 10
 
 def _result(request_id: types.RequestId, result: dict[str, object]) -> SessionMessage:
     return SessionMessage(
-        types.JSONRPCMessage(
-            types.JSONRPCResponse(jsonrpc='2.0', id=request_id, result=result),
-        ),
+        types.JSONRPCResponse(jsonrpc='2.0', id=request_id, result=result),
     )
 
 
@@ -51,7 +49,9 @@ def _reply(request: types.JSONRPCRequest, mode: GatewayMode) -> SessionMessage:
         return _result(
             request.id,
             {
-                'protocolVersion': types.LATEST_PROTOCOL_VERSION,
+                # The gateway's mcp 1.x server answers with a handshake-era
+                # revision; mcp 2 clients reject the newer stateless ones here.
+                'protocolVersion': '2025-11-25',
                 'capabilities': {'tools': {}},
                 'serverInfo': {'name': 'fake-gateway', 'version': '0'},
             },
@@ -69,16 +69,16 @@ def _reply(request: types.JSONRPCRequest, mode: GatewayMode) -> SessionMessage:
                 ],
             },
         )
-    if mode == 'terminated':
+    if mode in ('terminated', 'not_found'):
         # What mcp's streamable HTTP client reports when the gateway answers
-        # 404 for a session id it no longer knows.
+        # 404 for a session id it no longer knows: the gateway's own error, or
+        # its stand-in when the 404 carries none.
+        message = 'Session terminated' if mode == 'terminated' else 'Session not found'
         return SessionMessage(
-            types.JSONRPCMessage(
-                types.JSONRPCError(
-                    jsonrpc='2.0',
-                    id=request.id,
-                    error=types.ErrorData(code=32600, message='Session terminated'),
-                ),
+            types.JSONRPCError(
+                jsonrpc='2.0',
+                id=request.id,
+                error=types.ErrorData(code=32600, message=message),
             ),
         )
     return _result(
@@ -93,7 +93,7 @@ async def _serve(
     mode: GatewayMode,
 ) -> None:
     async for message in requests:
-        request = message.message.root
+        request = message.message
         if mode == 'hang' or not isinstance(request, types.JSONRPCRequest):
             continue
         await replies.send(_reply(request, mode))
@@ -128,24 +128,23 @@ def _patch_transport(
     connections: list[GatewayMode] = []
 
     @contextlib.asynccontextmanager
-    async def fake_streamablehttp_client(
-        **_: object,
+    async def fake_streamable_http_transport(
+        _params: object,
     ) -> AsyncIterator[
         tuple[
             MemoryObjectReceiveStream[SessionMessage | Exception],
             MemoryObjectSendStream[SessionMessage],
-            Callable[[], str | None],
         ]
     ]:
         mode = modes[min(len(connections), len(modes) - 1)]
         connections.append(mode)
         async with _fake_gateway(mode) as (read_stream, write_stream):
-            yield read_stream, write_stream, lambda: None
+            yield read_stream, write_stream
 
     monkeypatch.setattr(
         tools,
-        'streamablehttp_client',
-        fake_streamablehttp_client,
+        '_streamable_http_transport',
+        fake_streamable_http_transport,
     )
     return connections
 
@@ -208,11 +207,18 @@ async def test_retry_after_a_hung_connection_registers_gateway_tools(
         await client.close()
 
 
-async def test_terminated_session_reports_the_loss() -> None:
+@pytest.mark.parametrize(
+    ('mode', 'message'),
+    [('terminated', 'Session terminated'), ('not_found', 'Session not found')],
+)
+async def test_terminated_session_reports_the_loss(
+    mode: GatewayMode,
+    message: str,
+) -> None:
     """A dead session must trigger a refresh rather than fail every call."""
     lost: list[None] = []
 
-    async with _fake_gateway('terminated') as (read_stream, write_stream):
+    async with _fake_gateway(mode) as (read_stream, write_stream):
         session = GatewaySession(
             read_stream,
             write_stream,
@@ -220,7 +226,7 @@ async def test_terminated_session_reports_the_loss() -> None:
         )
         async with session:
             await session.initialize()
-            with pytest.raises(McpError, match='Session terminated'):
+            with pytest.raises(MCPError, match=message):
                 await session.call_tool(GATEWAY_TOOL, {})
 
     assert lost == [None]
@@ -240,5 +246,5 @@ async def test_successful_tool_call_does_not_report_a_lost_session() -> None:
             await session.initialize()
             result = await session.call_tool(GATEWAY_TOOL, {})
 
-    assert not result.isError
+    assert not result.is_error
     assert lost == []

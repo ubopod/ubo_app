@@ -6,6 +6,14 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- chore(assistant): upgrade pipecat-ai from 1.4.0 to 1.17.0 (with mcp 2, aiohttp
+  3.14 and anthropic 1.x; openai stays below 3). Fixes memory growth in the
+  service switchers over long sessions and halves import time. Behaviour changes:
+  Google Vertex now uses `gemini-3.8-flash` in the `global` location, OpenAI STT
+  uses `gpt-transcribe` and AssemblyAI uses `assemblyai-stt-3-7-realtime-agent`
+  (pipecat's new defaults). Claude models other than Sonnet 5.5 still run at
+  Anthropic's default effort, and ElevenLabs TTS still holds frames until each
+  turn's audio has played
 - feat(assistant): add a custom model name to a cloud LLM provider's model list
   (OpenAI, Grok, Cerebras, Anthropic, Qwen, DeepSeek, OpenRouter, Mistral, Venice)
   from Manage → provider → Model → Add Custom Model. The name is typed in the web
