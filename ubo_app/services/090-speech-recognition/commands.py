@@ -232,7 +232,7 @@ def register_shortcut_actions() -> None:
         ),
         (
             'flow:add-voice-command',
-            'Add Voice Command',
+            'Add Local Command',
             ExecuteMenuActionAction(action_id='speech-recognition:add-command'),
         ),
         (

@@ -169,9 +169,10 @@ def _register_static_menus() -> Subscriptions:
 
     store.dispatch(
         RegisterSettingAppAction(
-            category=SettingsCategory.ACCESSIBILITY,
-            priority=30,
-            label='Voice Shortcuts',
+            category=SettingsCategory.ASSISTANT,
+            # Just below Wake Up (100), above Speech Recognition (50).
+            priority=60,
+            label='Local Commands',
             icon='\U000f036e',
         ),
         # One "Wake Up" entry under Assistant: per-mode trigger phrases/models/IR
@@ -193,7 +194,7 @@ def _register_static_menus() -> Subscriptions:
 # Registered-setting keys (``service:key``) → the dynamic menu id they open.
 # Underscore keys map to hyphenated menu ids explicitly (no string munging).
 _SETTING_KEY_TO_MENU: dict[str, str] = {
-    # The Accessibility "Voice Shortcuts" entry opens the commands menu directly
+    # The Assistant "Local Commands" entry opens the commands menu directly
     # (the old intermediate 'speech-recognition:main' menu is gone).
     'speech_recognition:': 'speech-recognition:commands',
     'speech_recognition:wake_up': 'speech-recognition:wake-up',
@@ -400,9 +401,9 @@ async def _command_form(existing: SpeechRecognitionIntent | None) -> None:
 
     try:
         _, result = await ubo_input(
-            prompt='Edit voice command'
+            prompt='Edit local command'
             if existing
-            else 'Create a voice command',
+            else 'Create a local command',
             descriptions=[WebUIInputDescription(fields=fields)],
         )
     except asyncio.CancelledError:
@@ -994,11 +995,11 @@ def init_service() -> Subscriptions:
     def speech_recognition_command_items(
         data: tuple[list[SpeechRecognitionIntent], str, tuple[str, ...]],
     ) -> None:
-        """Update the Voice Shortcuts menu listing each voice command.
+        """Update the Local Commands menu listing each voice command.
 
         The menu is headed so it can warn when the Vosk model — required for
         command recognition — hasn't been downloaded. When it's missing, a
-        "Download Vosk" item starts the download in place (voice shortcuts only
+        "Download Vosk" item starts the download in place (local commands only
         ever need Vosk, so there's no model to pick).
         """
         intents, selected_vosk_model, downloaded_models = data
@@ -1039,12 +1040,12 @@ def init_service() -> Subscriptions:
         store.dispatch(
             UpdateDynamicMenuAction(
                 menu_id='speech-recognition:commands',
-                title='Voice Shortcuts',
-                heading='Voice Shortcuts',
+                title='Local Commands',
+                heading='Local Commands',
                 sub_heading=(
-                    'Say a phrase in Short Chat to run a shortcut.'
+                    'Say a phrase in Short Chat to run a command.'
                     if model_ready
-                    else 'Voice shortcuts need the Vosk model — press '
+                    else 'Local commands need the Vosk model — press '
                     'Download Vosk to get it.'
                 ),
                 items=items,

@@ -146,7 +146,7 @@ audio, so Vosk could never hear such a session — hence the `assistant_session_
 3. **Engines** — `EnginesManager()` (`engines_manager.py:75`) is the heart of the runtime.
 4. **Autoruns** — `wake_menu_items` rebuilds the wake-up menu tree from
    `wake_engines`/`openwakeword_models`/model-status/infrared devices; `speech_recognition_command_
-   items` rebuilds the Voice Shortcuts menu (warns + offers "Download Vosk" when the model is
+   items` rebuilds the Local Commands menu (warns + offers "Download Vosk" when the model is
    missing).
 5. **Model pool seed** — scans OpenWakeWord's disk pool and dispatches
    `WakeWordSetAvailableModelsAction`/`WakeWordSetModelsStatusAction` (never in the reducer — no
@@ -242,13 +242,13 @@ conversation-end phrase. The model is Vosk's single loaded instance, surfaced vi
 
 ## User Interface
 
-- **Settings entries:** "Voice Shortcuts" under `SettingsCategory.ACCESSIBILITY` and "Wake Up"
-  under `SettingsCategory.ASSISTANT` (`_register_static_menus`).
+- **Settings entries:** "Wake Up" and "Local Commands", both under `SettingsCategory.ASSISTANT`
+  (`_register_static_menus`).
 - **Wake-up menu tree (dumb UI):** `wake_menu.dispatch_wake_menus` builds a mode-first tree
   (Phrases → per-mode triggers, Silence, Engines → per-engine enable + Models) via
   `UpdateDynamicMenuAction`; `register_wake_handlers` wires the add/edit/remove trigger, Infrared
   binding, model download/upload/delete, and end-phrase handlers.
-- **Voice Shortcuts menu:** lists each command; add/edit/remove via a `WebUIInputDescription` form
+- **Local Commands menu:** lists each command; add/edit/remove via a `WebUIInputDescription` form
   (`_command_form`) with per-line utterance patterns (`pattern.py`, syntax help behind the ⓘ).
 - **Notifications:** sticky radial-progress notification during model downloads, one stable id per
   engine so updates replace rather than stack.
@@ -333,7 +333,7 @@ Related tests (unit tier runs with `uv run poe test:unit`):
   on dev hosts models are absent and VAD/Speex silently disabled.
 
 To exercise manually: Settings → Assistant → Wake Up to edit phrases/engines/models, or Settings →
-Accessibility → Voice Shortcuts to add a command; then speak a wake phrase and confirm the ring
+Assistant → Local Commands to add a command; then speak a wake phrase and confirm the ring
 indicator and the assistant/command effect.
 </content>
 </invoke>

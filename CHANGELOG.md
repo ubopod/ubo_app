@@ -6,6 +6,10 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- feat(speech-recognition): the on-device voice commands move from Settings →
+  Accessibility → Voice Shortcuts to Settings → Assistant → Local Commands, just
+  below Wake Up, so every voice feature is under Assistant. Saved commands and
+  their bindings are unchanged
 - fix(assistant): the OpenAI LLM provider uses the Responses API instead of Chat
   Completions, in conversations and one-shot requests. Newer models such as
   `gpt-6-luna` reject function tools with reasoning on Chat Completions, so every

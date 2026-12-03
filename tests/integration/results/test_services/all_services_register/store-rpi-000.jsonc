@@ -1051,12 +1051,12 @@
         "action_id": null,
         "app_category": null,
         "background_color": null,
-        "category": "Accessibility",
+        "category": "Assistant",
         "color": null,
         "icon": "󰍮",
         "key": "speech_recognition:",
-        "label": "Voice Shortcuts",
-        "priority": 30
+        "label": "Local Commands",
+        "priority": 60
       },
       "speech_recognition:wake_up": {
         "_type": "RegisteredAppEntry",
@@ -1153,7 +1153,7 @@
       "mqtt:": -1,
       "rpi_connect:": null,
       "sensors:": 1,
-      "speech_recognition:": 30,
+      "speech_recognition:": 60,
       "speech_recognition:wake_up": 100,
       "speech_synthesis:": 10,
       "ssh:": 1,
