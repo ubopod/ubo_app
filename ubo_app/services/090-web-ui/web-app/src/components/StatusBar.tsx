@@ -30,6 +30,14 @@ import {
 import { useAppState } from "../store/useAppState";
 import { parseColoredIcon } from "../utils/color-markup";
 
+/**
+ * The device colours neutral icons white for its black screen. Here that
+ * would vanish on the light theme, so white follows the theme's text colour.
+ */
+function themeColor(color: string | undefined): string | undefined {
+  return color && /^(white|#fff|#ffffff)$/i.test(color) ? "text.primary" : color;
+}
+
 interface StatusBarProps {
   data: StatusBarData.AsObject | null;
   store: StoreServiceClient;
@@ -85,7 +93,8 @@ export function StatusBar({ data, store }: StatusBarProps) {
               sx={{
                 fontFamily: "ArimoNerdFont",
                 fontSize: 18,
-                color: parsed.color || icon.color || "text.secondary",
+                color:
+                  themeColor(parsed.color || icon.color) || "text.secondary",
                 lineHeight: 1,
               }}
             >
