@@ -72,6 +72,7 @@ class RecordingLLM(LLMService):
         *,
         cancel_on_interruption: bool | None = True,
         timeout_secs: float | None = None,
+        cancellable_by_llm: bool | None = None,
     ) -> None:
         """Record and delegate function registration."""
         self.registered_functions.append(function_name)
@@ -80,6 +81,7 @@ class RecordingLLM(LLMService):
             handler,
             cancel_on_interruption=cancel_on_interruption,
             timeout_secs=timeout_secs,
+            cancellable_by_llm=cancellable_by_llm,
         )
 
 

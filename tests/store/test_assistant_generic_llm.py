@@ -73,6 +73,36 @@ def test_malformed_selected_models_falls_back_to_defaults() -> None:
     assert _load_selected_models('{') == DEFAULT_MODELS
 
 
+def test_saved_models_we_no_longer_offer_are_replaced() -> None:
+    """Saved choices move to the newer version of the same model."""
+    models = _load_selected_models(
+        '{"anthropic": "claude-sonnet-4-5",'
+        ' "openrouter": "anthropic/claude-sonnet-4-5"}',
+    )
+    assert models[AssistantLLMName.ANTHROPIC] == 'claude-sonnet-5-5'
+    assert models[AssistantLLMName.OPENROUTER] == 'anthropic/claude-sonnet-5.5'
+
+    models = _load_selected_models(
+        '{"anthropic": "claude-haiku-4-5",'
+        ' "openrouter": "anthropic/claude-haiku-4-5"}',
+    )
+    assert models[AssistantLLMName.ANTHROPIC] == 'claude-haiku-5-5'
+    assert models[AssistantLLMName.OPENROUTER] == 'anthropic/claude-haiku-5.5'
+
+
+def test_other_saved_models_are_kept() -> None:
+    """Only replaced models change, and only on their own provider."""
+    models = _load_selected_models(
+        '{"anthropic": "claude-opus-4-7",'
+        ' "openrouter": "openai/gpt-4o",'
+        ' "generic_llm": "claude-sonnet-4-5"}',
+    )
+
+    assert models[AssistantLLMName.ANTHROPIC] == 'claude-opus-4-7'
+    assert models[AssistantLLMName.OPENROUTER] == 'openai/gpt-4o'
+    assert models[AssistantLLMName.GENERIC] == 'claude-sonnet-4-5'
+
+
 def test_select_generic_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     """Generic LLM can be selected through the assistant reducer."""
     reducer = _load_assistant_reducer(monkeypatch)

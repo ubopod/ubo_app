@@ -23,6 +23,8 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Coroutine
+
     import pytest
     from redux import BaseAction
 
@@ -239,3 +241,59 @@ async def test_vosk_delete_model_removes_directory(
 
     assert not model_dir.exists()
     assert refreshed == [True]
+
+
+async def test_vosk_download_does_not_touch_the_wake_engines(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A finished Vosk download must not (re-)enable any wake engine."""
+    from ubo_app.engines import vosk as vosk_module
+
+    dispatched: list[object] = []
+    downloads: list[Coroutine[object, object, None]] = []
+
+    async def _download_file(
+        *,
+        url: str,  # noqa: ARG001
+        path: Path,
+    ) -> AsyncIterator[tuple[int, int]]:
+        path.write_bytes(b'zip')
+        yield 3, 3
+
+    async def _unzip(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        async def _wait() -> int:
+            return 0
+
+        return SimpleNamespace(wait=_wait)
+
+    async def _refresh() -> None:
+        return None
+
+    monkeypatch.setattr(vosk_module, 'model_path_for', lambda mid: tmp_path / mid)
+    monkeypatch.setattr(vosk_module, 'download_file', _download_file)
+    monkeypatch.setattr(vosk_module, 'create_task', downloads.append)
+    monkeypatch.setattr(
+        vosk_module.asyncio,
+        'create_subprocess_exec',
+        _unzip,
+    )
+    monkeypatch.setattr(
+        vosk_module,
+        'store',
+        SimpleNamespace(dispatch=lambda *actions: dispatched.extend(actions)),
+    )
+    engine = cast(
+        'VoskEngine',
+        SimpleNamespace(
+            refresh_downloaded_models=_refresh,
+            _update_download_notification=lambda **_kwargs: None,
+        ),
+    )
+
+    vosk_module.VoskEngine.download_model(engine, 'vosk-model-small-en-us-0.15')
+    await downloads[0]
+
+    assert [type(action).__name__ for action in dispatched] == [
+        'AssistantUpdateProvidersAction',
+    ]

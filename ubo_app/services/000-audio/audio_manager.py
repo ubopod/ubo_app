@@ -6,10 +6,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import time
 import wave
 from asyncio import get_event_loop
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
+from threading import Event, Lock
 from typing import TYPE_CHECKING, Any
 
 import alsaaudio
@@ -45,6 +46,15 @@ if TYPE_CHECKING:
 INPUT_FRAME_RATE = 48_000
 INPUT_CHANNELS = 2
 INPUT_PERIOD_SIZE = int(INPUT_FRAME_RATE / 1000) * 50  # 50ms
+# ALSA buffer depth in periods: 1 s. A capture overrun discards the whole buffer,
+# so this is how long the reader may fall behind before audio is lost. The
+# pyalsaaudio default of 4 (200 ms) overran under ordinary load.
+INPUT_PERIODS = 20
+# How long a sequence whose first chunk to arrive isn't chunk 0 waits for the
+# earlier ones. Each chunk is handled on its own thread, so they can overtake each
+# other. On a Pi 4, chunk 0 was up to 161 ms behind when sent last on purpose, and
+# a 100 ms wait still skipped it.
+SEQUENCE_START_GRACE_SECONDS = 0.3
 
 
 def _linear_to_logarithmic(volume_linear: float) -> int:
@@ -149,6 +159,7 @@ class AudioManager:
         self._is_closed = False
         self._input_pcm: Any = None
         self._read_executor: ThreadPoolExecutor | None = None
+        self._capture_stop = Event()
 
         self.initialized = asyncio.Event()
 
@@ -189,6 +200,7 @@ class AudioManager:
         # for the executor first lets the in-flight read return normally (~one 50ms
         # period — the stream is still open) so the worker exits cleanly.
         if self._read_executor is not None:
+            self._capture_stop.set()
             self._read_executor.shutdown(wait=True)
             self._read_executor = None
         if self._input_pcm is not None:
@@ -379,21 +391,16 @@ class AudioManager:
                 'sample_data_length': len(sample.data) if sample else 0,
             },
         )
+        start_deadline = time.monotonic() + SEQUENCE_START_GRACE_SECONDS
         with self.audio_buffers_lock:
             if not (already_playing := id in self.audio_buffers):
                 self.audio_buffers[id] = {}
-                # Start the head at the FIRST received index, not 0.
-                # If AudioStopPlaybackAction cleared the buffer mid-stream
-                # (e.g. on "okay enough"), the next chunk for the same id
-                # arrives at a high index — Pipecat's UboOutputTransport
-                # ratchets ``_audio_assistance_index`` across utterances.
-                # Anchoring the head to ``index`` avoids the loop hanging on
-                # ``await asyncio.sleep(0.05)`` forever waiting for an index 0
-                # sample that will never arrive.
+                # Provisional: moved to the lowest received index before
+                # playback starts, see below.
                 self.audio_heads[id] = index
 
-        buffer = self.audio_buffers[id]
-        buffer[index] = sample
+            buffer = self.audio_buffers[id]
+            buffer[index] = sample
 
         if already_playing or sample is None:
             return
@@ -447,6 +454,26 @@ class AudioManager:
 
             async def play(sample: AudioSample) -> None:
                 stream.write(sample.data)
+
+        # Start from the LOWEST received index, after giving chunk 0 a moment
+        # to arrive: the first chunk to arrive isn't always the first one, and
+        # starting from it would skip the ones it overtook.
+        # Don't insist on index 0 though. If AudioStopPlaybackAction cleared
+        # the buffer mid-stream (e.g. on "okay enough"), the next chunk for the
+        # same id arrives at a high index, and waiting for an index 0 sample
+        # that will never arrive would hang the loop below.
+        # Polls because chunks are added from other threads, each with its own
+        # event loop, and ``asyncio.Event`` isn't thread-safe.
+        while (  # noqa: ASYNC110
+            0 not in buffer
+            and id in self.audio_heads
+            and time.monotonic() < start_deadline
+        ):
+            await asyncio.sleep(0.01)
+        with self.audio_buffers_lock:
+            # Playback may have been stopped meanwhile; don't bring it back.
+            if self.audio_buffers.get(id) is buffer:
+                self.audio_heads[id] = min(buffer)
 
         # Fallback grace period when a producer doesn't send the
         # ``sample=None`` end-of-stream sentinel. Every well-behaved
@@ -584,6 +611,7 @@ class AudioManager:
                         rate=INPUT_FRAME_RATE,
                         format=alsaaudio.PCM_FORMAT_S16_LE,
                         periodsize=INPUT_PERIOD_SIZE,
+                        periods=INPUT_PERIODS,
                         cardindex=self.card_index,
                     )
                 if attempt.retry_state.outcome and isinstance(
@@ -622,13 +650,45 @@ class AudioManager:
                 raise RuntimeError(msg)
 
             self._input_pcm = input_audio
+            return self._alsa_capture_reader(input_audio, read_executor)
 
-            async def read_audio_chunk() -> tuple[int, bytes, int]:
-                result = await get_event_loop().run_in_executor(
-                    read_executor,
-                    input_audio.read,
-                )
-                return (*result, INPUT_CHANNELS)
+        return read_audio_chunk
+
+    def _alsa_capture_reader(
+        self,
+        input_audio: alsaaudio.PCM,
+        read_executor: ThreadPoolExecutor,
+    ) -> Callable[[], Coroutine[Any, Any, tuple[int, bytes, int]]]:
+        """Read the capture PCM continuously on the executor's one thread.
+
+        Each read is re-issued as soon as the previous one returns, so the ALSA
+        buffer only has to cover this thread's GIL waits, not the processing and
+        event-loop scheduling of every chunk. Results, and the error that ends
+        the loop, are handed to the event loop in order.
+        """
+        self._capture_stop.clear()
+        loop = asyncio.get_running_loop()
+        # Typed as BaseException, not alsaaudio.ALSAAudioError: depending on the
+        # stub pyright resolves (CI has no local one), ALSAAudioError may not be
+        # typed as an exception class, and narrowing on it then fails.
+        chunks: asyncio.Queue[tuple[int, bytes] | BaseException] = asyncio.Queue()
+
+        def capture() -> None:
+            while not self._capture_stop.is_set():
+                try:
+                    result = input_audio.read()
+                except alsaaudio.ALSAAudioError as exception:
+                    loop.call_soon_threadsafe(chunks.put_nowait, exception)
+                    return
+                loop.call_soon_threadsafe(chunks.put_nowait, result)
+
+        read_executor.submit(capture)
+
+        async def read_audio_chunk() -> tuple[int, bytes, int]:
+            result = await chunks.get()
+            if isinstance(result, BaseException):
+                raise result
+            return (*result, INPUT_CHANNELS)
 
         return read_audio_chunk
 
@@ -636,6 +696,7 @@ class AudioManager:
         """Stream audio from the microphone to the store."""
         read_audio_chunk = await self._initialize_input_reader()
         event_loop = get_event_loop()
+        last_read_time = event_loop.time()
 
         while not self._is_closed:
             try:
@@ -647,7 +708,21 @@ class AudioManager:
                 read_audio_chunk = await self._initialize_input_reader()
                 continue
             else:
+                if length < 0:
+                    # pyalsaaudio reports an overrun as -EPIPE and re-prepares
+                    # the stream, discarding everything ALSA had buffered: the
+                    # audio since the last read is gone and the stream splices.
+                    logger.warning(
+                        'Audio - Capture overrun, buffered audio was discarded',
+                        extra={
+                            'error_code': length,
+                            'since_last_read_ms': round(
+                                (event_loop.time() - last_read_time) * 1000,
+                            ),
+                        },
+                    )
                 if length > 0:
+                    last_read_time = event_loop.time()
                     data_speech_recognition = np.frombuffer(data, dtype=np.int16)
                     data_speech_recognition = data_speech_recognition.reshape(
                         -1,

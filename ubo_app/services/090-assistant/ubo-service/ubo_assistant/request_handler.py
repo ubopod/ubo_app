@@ -8,7 +8,8 @@ through a ``GRPCTerminalCollector``.
 Note: request-pipeline tool-calling (``enable_tools``) is not yet wired — the live
 ``draw_image``/``get_image`` tools need the live transports and MCP registration for
 request pipelines is a follow-up. The context aggregator is still placed around the
-LLM so the structural readiness is there.
+LLM so the structural readiness is there. The only tool a request can carry is the
+harmless test tool (``include_test_tool``), used to test a model before it is saved.
 """
 
 from __future__ import annotations
@@ -16,9 +17,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.frames.frames import (
     EndFrame,
@@ -67,6 +69,7 @@ from ubo_assistant.vosk import VoskSTTService
 if TYPE_CHECKING:
     from pipecat.pipeline.task import PipelineTask
     from pipecat.processors.frame_processor import FrameProcessor
+    from pipecat.services.llm_service import FunctionCallParams, LLMService
     from ubo_bindings.client import UboRPCClient
 
     from ubo_assistant.system_prompt_watcher import SystemPromptWatcher
@@ -105,6 +108,15 @@ _LEADING_SILENCE_SECONDS = 1.5
 _TRAILING_SILENCE_SECONDS = 1.5
 _AUDIO_CHUNK_SIZE = 640  # bytes — 20 ms of 16 kHz mono int16 audio
 _PCM_SAMPLE_WIDTH = 2
+# Given to the LLM when a model is tested before it is saved: some models reject
+# any request that carries tools, and live conversations always carry them.
+# Calling it does nothing and answers "ok".
+_TEST_TOOL = FunctionSchema(
+    name='check_connection',
+    description='Check that the connection works. Only use it when asked to.',
+    properties={},
+    required=[],
+)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -221,6 +233,21 @@ def setup_request_handler(
         callback=_on_cancel,
     )
     logger.info('Assistant request handler registered')
+
+
+async def _answer_test_tool(params: FunctionCallParams) -> None:
+    await params.result_callback('ok')
+
+
+def _request_tools(
+    event: AssistantRunPipelineEvent,
+    llm_service: LLMService[Any],
+) -> ToolsSchema:
+    """Return the tools a one-shot LLM request carries: the test tool, or none."""
+    if not event.include_test_tool:
+        return ToolsSchema(standard_tools=[])
+    llm_service.register_function(_TEST_TOOL.name, _answer_test_tool)
+    return ToolsSchema(standard_tools=[_TEST_TOOL])
 
 
 async def _resolve_stage_services(
@@ -465,7 +492,13 @@ async def _run_request(  # noqa: C901, PLR0912, PLR0915
         if stages[0] == LLM:
             messages.append({'role': 'user', 'content': event.text})
         context_aggregator = LLMContextAggregatorPair(
-            LLMContext(messages, ToolsSchema(standard_tools=[])),
+            LLMContext(
+                messages,
+                _request_tools(
+                    event,
+                    cast('LLMService[Any]', stage_services[LLM]),
+                ),
+            ),
         )
 
     task, runner = build_request_pipeline(

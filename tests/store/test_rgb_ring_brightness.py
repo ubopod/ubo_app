@@ -1,0 +1,215 @@
+"""LED ring brightness modes: Default, Auto (room light + night) and Manual."""
+
+from __future__ import annotations
+
+import importlib
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tests.service_loader import load_service_modules
+
+SERVICE_PATH = Path(__file__).parents[2] / 'ubo_app/services/040-rgb-ring'
+
+DAY = '12:00'
+NIGHT = '03:00'
+
+
+def _load() -> SimpleNamespace:
+    reducer, brightness = load_service_modules(SERVICE_PATH, 'reducer', 'brightness')
+    rgb_ring = importlib.import_module('ubo_app.store.services.rgb_ring')
+    return SimpleNamespace(
+        rgb_ring=rgb_ring,
+        reducer=reducer.reducer,
+        effective_brightness=brightness.effective_brightness,
+        to_pwm=brightness.to_pwm,
+    )
+
+
+def _auto(ns: SimpleNamespace, *, lux: float | None, clock: str) -> float:
+    return ns.effective_brightness(
+        mode=ns.rgb_ring.RgbRingBrightnessMode.AUTO,
+        manual_brightness=0.5,
+        lux=lux,
+        clock=clock,
+    )
+
+
+@pytest.mark.parametrize('lux', [None, 0.0, 5000.0])
+@pytest.mark.parametrize('clock', [DAY, NIGHT])
+def test_default_mode_is_full_brightness(lux: float | None, clock: str) -> None:
+    """Default keeps today's behavior, whatever the room or the time."""
+    ns = _load()
+
+    assert (
+        ns.effective_brightness(
+            mode=ns.rgb_ring.RgbRingBrightnessMode.DEFAULT,
+            manual_brightness=0.3,
+            lux=lux,
+            clock=clock,
+        )
+        == 1.0
+    )
+
+
+def test_manual_mode_uses_manual_brightness() -> None:
+    """Manual runs at the level the user set, ignoring room and time."""
+    ns = _load()
+
+    assert (
+        ns.effective_brightness(
+            mode=ns.rgb_ring.RgbRingBrightnessMode.MANUAL,
+            manual_brightness=0.4,
+            lux=5000.0,
+            clock=DAY,
+        )
+        == 0.4
+    )
+
+
+def test_auto_dark_room_is_dimmest_visible_level() -> None:
+    """A pitch-dark room dims to the faintest level that still shows."""
+    ns = _load()
+
+    assert _auto(ns, lux=0.0, clock=DAY) == 0.02
+    assert _auto(ns, lux=0.0, clock=NIGHT) == 0.02
+
+
+def test_auto_bright_room_by_day_is_full() -> None:
+    """A well-lit room by day gets full brightness."""
+    ns = _load()
+
+    assert _auto(ns, lux=1000.0, clock=DAY) == 1.0
+
+
+def test_auto_night_caps_a_lit_room() -> None:
+    """At night a lit room is still capped."""
+    ns = _load()
+
+    assert _auto(ns, lux=1000.0, clock=NIGHT) == 0.3
+
+
+def test_auto_rises_with_room_light() -> None:
+    """More light never means a dimmer ring, and the steps are distinct."""
+    ns = _load()
+
+    levels = [_auto(ns, lux=lux, clock=DAY) for lux in (0.5, 5, 30, 100, 300)]
+
+    assert levels == sorted(levels)
+    assert len(set(levels)) > 2
+
+
+@pytest.mark.parametrize(('clock', 'expected'), [(DAY, 1.0), (NIGHT, 0.3)])
+def test_auto_without_sensor_follows_time(clock: str, expected: float) -> None:
+    """With no working sensor, the time of day alone decides."""
+    ns = _load()
+
+    assert _auto(ns, lux=None, clock=clock) == expected
+
+
+@pytest.mark.parametrize(
+    ('clock', 'is_night'),
+    [('23:59', False), ('00:00', True), ('06:59', True), ('07:00', False)],
+)
+def test_night_window_edges(clock: str, *, is_night: bool) -> None:
+    """The night window is midnight inclusive to 07:00 exclusive."""
+    ns = _load()
+
+    assert _auto(ns, lux=1000.0, clock=clock) == (0.3 if is_night else 1.0)
+
+
+def test_set_mode_updates_state() -> None:
+    """The settings menu's action changes the stored mode."""
+    ns = _load()
+    mode = ns.rgb_ring.RgbRingBrightnessMode
+
+    state = ns.reducer(
+        ns.rgb_ring.RgbRingState(is_busy=False, brightness_mode=mode.DEFAULT),
+        ns.rgb_ring.RgbRingSetBrightnessModeAction(mode=mode.AUTO),
+    )
+
+    assert state.brightness_mode == mode.AUTO
+
+
+@pytest.mark.parametrize(
+    ('start', 'amount', 'expected'),
+    [(0.5, 0.1, 0.6), (0.5, -0.1, 0.4), (1.0, 0.1, 1.0), (0.1, -0.1, 0.1)],
+)
+def test_change_manual_brightness_clamps_and_switches_to_manual(
+    start: float,
+    amount: float,
+    expected: float,
+) -> None:
+    """Stepping the level stays within 10-100% and implies the Manual mode."""
+    ns = _load()
+    mode = ns.rgb_ring.RgbRingBrightnessMode
+
+    state = ns.reducer(
+        ns.rgb_ring.RgbRingState(
+            is_busy=False,
+            brightness_mode=mode.AUTO,
+            manual_brightness=start,
+        ),
+        ns.rgb_ring.RgbRingChangeManualBrightnessAction(amount=amount),
+    )
+
+    assert state.manual_brightness == expected
+    assert state.brightness_mode == mode.MANUAL
+
+
+def test_to_pwm_keeps_full_brightness() -> None:
+    """Default mode still drives the ring at full duty, as before."""
+    ns = _load()
+
+    assert ns.to_pwm(1.0) == 1.0
+
+
+def test_to_pwm_dark_room_is_the_hardware_minimum() -> None:
+    """The dark-room level is one 8-bit step: the dimmest that still lights."""
+    ns = _load()
+
+    assert round(ns.to_pwm(0.02) * 255) == 1
+
+
+@pytest.mark.parametrize(('level', 'max_step'), [(0.1, 2), (0.5, 56)])
+def test_to_pwm_is_perceptual(level: float, max_step: int) -> None:
+    """Low levels get far less duty than their percentage: the eye is nonlinear."""
+    ns = _load()
+
+    assert round(ns.to_pwm(level) * 255) <= max_step
+
+
+def test_to_pwm_is_monotonic() -> None:
+    """A higher level never drives the ring dimmer."""
+    ns = _load()
+
+    duties = [ns.to_pwm(step / 10) for step in range(1, 11)]
+
+    assert duties == sorted(duties)
+
+
+@pytest.mark.parametrize('lux', [12.5, None])
+def test_set_ambient_lux_updates_state(lux: float | None) -> None:
+    """A reading taken while the ring was dark becomes the trusted room light."""
+    ns = _load()
+
+    state = ns.reducer(
+        ns.rgb_ring.RgbRingState(is_busy=False, ambient_lux=3.0),
+        ns.rgb_ring.RgbRingSetAmbientLuxAction(lux=lux),
+    )
+
+    assert state.ambient_lux == lux
+
+
+@pytest.mark.parametrize('is_lit', [True, False, None])
+def test_set_is_lit_updates_state(*, is_lit: bool | None) -> None:
+    """The daemon's lit/dark stream lands in state; ``None`` means unknown."""
+    ns = _load()
+
+    state = ns.reducer(
+        ns.rgb_ring.RgbRingState(is_busy=False),
+        ns.rgb_ring.RgbRingSetIsLitAction(is_lit=is_lit),
+    )
+
+    assert state.is_lit is is_lit

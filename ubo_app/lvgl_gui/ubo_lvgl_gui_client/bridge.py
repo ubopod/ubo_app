@@ -86,6 +86,7 @@ typedef struct {
     bool is_recording_audio; const ubo_progress_notification *progress_notifications;
     int progress_count; const char *clock; bool has_temperature; double temperature;
     bool has_light; double light_level; const ubo_status_icon *icons; int icon_count;
+    const ubo_status_icon *header_icons; int header_icon_count;
 } ubo_status_bar;
 
 typedef void (*ubo_input_cb)(const char *key, bool pressed, void *user);
@@ -261,6 +262,7 @@ class StatusBar:
     temperature: float | None = None
     light_level: float | None = None
     icons: list[StatusIcon] = field(default_factory=list)
+    header_icons: list[StatusIcon] = field(default_factory=list)
 
 
 def _default_lib_path() -> str:
@@ -507,6 +509,12 @@ class Renderer:
             icons[i].symbol = self._s(ic.symbol, keep)
             icons[i].color = self._s(ic.color, keep)
 
+        header_icons = self.ffi.new('ubo_status_icon[]', max(len(s.header_icons), 1))
+        keep.append(header_icons)
+        for i, ic in enumerate(s.header_icons):
+            header_icons[i].symbol = self._s(ic.symbol, keep)
+            header_icons[i].color = self._s(ic.color, keep)
+
         c = self.ffi.new('ubo_status_bar*')
         c.title = self._s(s.title, keep)
         c.is_recording = s.is_recording
@@ -521,6 +529,8 @@ class Renderer:
         c.light_level = s.light_level or 0.0
         c.icons = icons
         c.icon_count = len(s.icons)
+        c.header_icons = header_icons
+        c.header_icon_count = len(s.header_icons)
         self.lib.ubo_lvgl_set_status_bar(c)
 
     def set_blanked(self, blanked: bool) -> None:  # noqa: FBT001

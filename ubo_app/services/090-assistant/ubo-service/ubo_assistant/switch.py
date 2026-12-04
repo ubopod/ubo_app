@@ -95,6 +95,9 @@ def make_empty_llm_settings() -> LLMSettings:
         seed=None,
         filter_incomplete_user_turns=None,
         user_turn_completion_config=None,
+        # pipecat's own defaults for these (``LLMService.__init__``).
+        use_provider_thinking_default=False,
+        extensions=[],
     )
 
 
@@ -491,6 +494,10 @@ class UboSwitchMixin(Generic[T]):
             gateway_url=gateway_url,
             gateway_token=gateway_token,
             device_commands=self._device_commands,
+            # The gateway ends every session when it restarts, and the tool
+            # names it serves can change with the enabled set, so a dead
+            # session needs a full re-registration rather than a retry.
+            on_gateway_session_lost=self._refresh_active_llm_tools,
         )
         logger.info(
             'Combined tools ready {extra}',

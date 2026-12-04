@@ -13,7 +13,8 @@ from pipecat.frames.frames import ErrorFrame, Frame, URLImageRawFrame
 from pipecat.services.google.image import GoogleImageGenService
 from pipecat.services.image_service import ImageGenService
 from pipecat.services.openai.image import OpenAIImageGenService, OpenAIImageSize
-from pipecat.services.settings import ImageGenSettings, assert_given
+from pipecat.services.settings import ImageGenSettings
+from pipecat.utils.types import assert_given
 from ubo_bindings.client import UboRPCClient
 
 from ubo_assistant.switch import UboSwitchService

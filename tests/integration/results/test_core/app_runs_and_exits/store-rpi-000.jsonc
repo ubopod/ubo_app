@@ -65,6 +65,7 @@
     "status_bar": {
       "_type": "StatusBarData",
       "clock": "",
+      "header_icons": [],
       "icons": [],
       "is_recording": false,
       "is_recording_audio": false,

@@ -131,7 +131,12 @@ def reducer(
                         else []
                     ),
                     *(
-                        [AudioPlayChimeAction(name=action.notification.chime)]
+                        [
+                            AudioPlayChimeAction(
+                                name=action.notification.chime,
+                                importance=action.notification.importance,
+                            ),
+                        ]
                         if action.notification.chime
                         else []
                     ),

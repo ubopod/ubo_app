@@ -33,7 +33,7 @@ from ubo_assistant.end_of_turn import EndOfTurnPhraseDetector
 from ubo_assistant.error_notification import attach_error_notifier
 from ubo_assistant.image_frame import ImageGenFrame
 from ubo_assistant.logging import setup_file_logging
-from ubo_assistant.pipecat_debug import attach_whisker_observer
+from ubo_assistant.pipecat_debug import attach_whisker_observer, is_whisker_enabled
 from ubo_assistant.policy_watcher import PolicyWatcher
 from ubo_assistant.request_handler import setup_request_handler
 from ubo_assistant.silence_user_turn_stop import (
@@ -332,7 +332,12 @@ class Assistant:
 
         worker = PipelineWorker(
             pipeline,
-            params=PipelineParams(audio_in_sample_rate=16000),
+            # Metrics (TTFB, processing time) only cost anything when someone
+            # is watching them, so they follow the Whisker switch.
+            params=PipelineParams(
+                audio_in_sample_rate=16000,
+                enable_metrics=is_whisker_enabled(),
+            ),
             cancel_on_idle_timeout=False,
         )
         attach_error_notifier(worker, self.client)

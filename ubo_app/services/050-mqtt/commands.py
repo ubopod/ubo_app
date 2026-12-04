@@ -46,6 +46,7 @@ from ubo_app.store.services.audio import AudioPlayChimeAction
 from ubo_app.store.services.infrared import InfraredSendCodeAction
 from ubo_app.store.services.notifications import (
     Chime,
+    Importance,
     Notification,
     NotificationDisplayType,
     NotificationsAddAction,
@@ -236,7 +237,9 @@ def _parse_chime(payload: str) -> UboAction:
     if name not in tuple(Chime):
         msg = f'unknown chime {name!r}'
         raise CommandError(msg)
-    return AudioPlayChimeAction(name=name)
+    # Subject to the notification sound level like a notification is: it
+    # still plays in "Important only", and is muted in "Silent".
+    return AudioPlayChimeAction(name=name, importance=Importance.HIGH)
 
 
 def _parse_brightness(payload: str) -> UboAction:

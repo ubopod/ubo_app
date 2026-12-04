@@ -35,6 +35,7 @@ from pipecat.services.llm_service import (
 from pipecat.services.mistral.llm import MistralLLMService
 from pipecat.services.ollama.llm import OLLamaLLMService
 from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.services.openai.responses.llm import OpenAIResponsesHttpLLMService
 from pipecat.services.openrouter.llm import OpenRouterLLMService
 from pipecat.services.qwen.llm import QwenLLMService
 from pipecat.services.xai.llm import GrokLLMService
@@ -56,8 +57,10 @@ from ubo_bindings.ubo.v1 import (
     SpeechRecognitionRunCommandAction,
 )
 
+from ubo_assistant.anthropic_llm import create_anthropic_service
 from ubo_assistant.constants import IS_RPI
 from ubo_assistant.image_frame import ImageGenFrame
+from ubo_assistant.openai_llm import create_openai_service
 from ubo_assistant.switch import UboLLMSwitchService, make_empty_llm_settings
 
 if TYPE_CHECKING:
@@ -86,7 +89,7 @@ DEFAULT_CEREBRAS_MODEL = os.environ.get(
 )
 DEFAULT_ANTHROPIC_MODEL = os.environ.get(
     'UBO_DEFAULT_ASSISTANT_ANTHROPIC_MODEL',
-    'claude-sonnet-4-5',
+    'claude-sonnet-5-5',
 )
 DEFAULT_QWEN_MODEL = os.environ.get(
     'UBO_DEFAULT_ASSISTANT_QWEN_MODEL',
@@ -169,7 +172,13 @@ class GenericLLMProxy(LLMService):
         self._processor_setup: FrameProcessorSetup | None = None
         self._start_frame: StartFrame | None = None
         self._registered_functions: list[
-            tuple[str | None, FunctionCallHandler, bool | None, float | None]
+            tuple[
+                str | None,
+                FunctionCallHandler,
+                bool | None,
+                float | None,
+                bool | None,
+            ]
         ] = []
 
     @property
@@ -197,6 +206,7 @@ class GenericLLMProxy(LLMService):
         *,
         cancel_on_interruption: bool | None = True,
         timeout_secs: float | None = None,
+        cancellable_by_llm: bool | None = None,
     ) -> None:
         """Register a function on the proxy and current underlying service."""
         super().register_function(
@@ -204,9 +214,16 @@ class GenericLLMProxy(LLMService):
             handler,
             cancel_on_interruption=cancel_on_interruption,
             timeout_secs=timeout_secs,
+            cancellable_by_llm=cancellable_by_llm,
         )
         self._registered_functions.append(
-            (function_name, handler, cancel_on_interruption, timeout_secs),
+            (
+                function_name,
+                handler,
+                cancel_on_interruption,
+                timeout_secs,
+                cancellable_by_llm,
+            ),
         )
         if self._service is not None:
             self._service.register_function(
@@ -214,6 +231,7 @@ class GenericLLMProxy(LLMService):
                 handler,
                 cancel_on_interruption=cancel_on_interruption,
                 timeout_secs=timeout_secs,
+                cancellable_by_llm=cancellable_by_llm,
             )
 
     async def set_service(self, service: LLMService[Any] | None) -> None:
@@ -231,12 +249,14 @@ class GenericLLMProxy(LLMService):
             handler,
             cancel_on_interruption,
             timeout_secs,
+            cancellable_by_llm,
         ) in self._registered_functions:
             self._service.register_function(
                 function_name,
                 handler,
                 cancel_on_interruption=cancel_on_interruption,
                 timeout_secs=timeout_secs,
+                cancellable_by_llm=cancellable_by_llm,
             )
         if self._processor_setup is not None:
             await self._service.setup(self._processor_setup)
@@ -637,15 +657,15 @@ class UboLLMService(UboLLMSwitchService):
             self._config.selected_models.get(service_id) or _DEFAULT_MODELS[service_id]
         )
 
-    def _create_openai_service(self) -> OpenAILLMService | None:
+    def _create_openai_service(self) -> OpenAIResponsesHttpLLMService | None:
         """Create OpenAI LLM service if API key is provided."""
         if not self._config.openai_api_key:
             return None
 
         try:
-            return OpenAILLMService(
+            return create_openai_service(
                 api_key=self._config.openai_api_key,
-                settings=OpenAILLMService.Settings(model=self._resolve_model('openai')),
+                model=self._resolve_model('openai'),
             )
         except Exception:
             logger.exception('Error while initializing OpenAI LLM')
@@ -689,11 +709,9 @@ class UboLLMService(UboLLMSwitchService):
             return None
 
         try:
-            return AnthropicLLMService(
+            return create_anthropic_service(
                 api_key=self._config.anthropic_api_key,
-                settings=AnthropicLLMService.Settings(
-                    model=self._resolve_model('anthropic'),
-                ),
+                model=self._resolve_model('anthropic'),
             )
         except Exception:
             logger.exception('Error while initializing Anthropic LLM')
@@ -873,6 +891,7 @@ class UboLLMService(UboLLMSwitchService):
         *,
         cancel_on_interruption: bool | None = True,
         timeout_secs: float | None = None,
+        cancellable_by_llm: bool | None = None,
     ) -> None:
         """Register a function with all underlying LLM services.
 
@@ -886,6 +905,7 @@ class UboLLMService(UboLLMSwitchService):
                 handler,
                 cancel_on_interruption=cancel_on_interruption,
                 timeout_secs=timeout_secs,
+                cancellable_by_llm=cancellable_by_llm,
             )
 
     async def draw_image(self, params: FunctionCallParams) -> None:

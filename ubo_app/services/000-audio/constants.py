@@ -9,3 +9,4 @@ AUDIO_LINEOUT_DETECT_PIN = 6
 
 AUDIO_SETTINGS_MENU_ID = 'audio:main'
 AUDIO_OUTPUT_MENU_ID = 'audio:output'
+AUDIO_NOTIFICATION_SOUNDS_MENU_ID = 'audio:notification_sounds'

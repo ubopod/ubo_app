@@ -28,8 +28,8 @@ class AnthropicEngine(NeedsSetupMixin, AIProviderMixin, RemoteMixin):
     credential_secret_ids = (ANTHROPIC_API_KEY_SECRET_ID,)
 
     CURATED_MODELS = (
-        'claude-sonnet-4-5',
-        'claude-haiku-4-5',
+        'claude-sonnet-5-5',
+        'claude-haiku-5-5',
         'claude-opus-4-7',
     )
 

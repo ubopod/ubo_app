@@ -12,16 +12,14 @@ from immutable import Immutable
 from redux import BaseAction, BaseEvent
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
-from ubo_app.constants.assistant import (
-    ASSISTANT_CONVERSATION_END_PHRASES,
-    ASSISTANT_CONVERSATION_WAKE_WORD,
-    ASSISTANT_QUICK_CHAT_WAKE_PHRASE,
-    ASSISTANT_STOP_TALKING_PHRASE,
-    HOME_ASSISTANT_WAKE_PHRASE,
-    INTENTS_WAKE_WORD,
-)
+    from ubo_app.store.persisted_wake_engines import (
+        PersistedWakeEngine,
+        PersistedWakeTrigger,
+    )
+
+from ubo_app.constants.assistant import ASSISTANT_CONVERSATION_END_PHRASES
 from ubo_app.utils.persistent_store import read_from_persistent_store
 
 
@@ -34,6 +32,9 @@ class WakeMode(StrEnum):
     — they are consumed assistant-side, not detected as a wake word.
     """
 
+    # Retired: voice shortcuts are matched during QUICK_CHAT instead, and nothing
+    # acts on this mode. It only holds its place, because the proto generator
+    # numbers members by position and ESP32 firmware sends those numbers.
     INTENTS = 'intents'
     QUICK_CHAT = 'quick_chat'
     CONVERSATION = 'conversation'
@@ -47,7 +48,6 @@ class WakeMode(StrEnum):
 class WakeWordEngineName(StrEnum):
     """Available wake word detection engines."""
 
-    VOSK = 'vosk'
     OPENWAKEWORD = 'openwakeword'
     MICROWAKEWORD = 'microwakeword'
     # PICOVOICE = 'picovoice'  # noqa: ERA001  (future — see EnginesManager registry)
@@ -119,14 +119,14 @@ class SpeechRecognitionSetAssistantEnabledAction(SpeechRecognitionAction):
 
     Backs the "Assistant: Turn On/Off" voice command — toggles the QUICK_CHAT and
     CONVERSATION entries of ``enabled_wake_modes`` together. When off, the manager
-    stops streaming those triggers; INTENTS and STOP_TALKING are unaffected.
+    stops streaming those triggers; the other modes are unaffected.
     """
 
     enabled: bool
 
 
 class SpeechRecognitionSetWakeModeEnabledAction(SpeechRecognitionAction):
-    """Arm or disarm a single wake mode (shortcut / short chat / conversation).
+    """Arm or disarm a single wake mode (e.g. short chat or conversation).
 
     Backs the per-mode switches in Settings ▸ Assistant ▸ Wake Up. ``STOP_TALKING``
     has no switch and is ignored by the reducer.
@@ -324,7 +324,11 @@ class SpeechRecognitionReportIntentDetectionAction(SpeechRecognitionAction):
 
 
 class SpeechRecognitionReportIntentTimeoutAction(SpeechRecognitionAction):
-    """Action reporting that intent listening elapsed without a command."""
+    """No longer used; kept as an RPC contract.
+
+    Action field numbers are assigned alphabetically, so removing this would
+    renumber every action after it.
+    """
 
 
 class SpeechRecognitionReportSpeechAction(SpeechRecognitionAction):
@@ -381,8 +385,6 @@ class SpeechRecognitionBoundActionTriggeredEvent(SpeechRecognitionEvent):
 class SpeechRecognitionStatus(StrEnum):
     """State for speech recognition service.
 
-    ``INTENTS_WAITING``: an INTENTS wake word armed the standalone command
-    listener (blue ring, 10 s timeout).
     ``ASSISTANT_WAITING``: a QUICK_CHAT assistant session is listening and
     stage-1 command matching is armed alongside it — Vosk recognizes against
     the intent-phrase grammar and a match short-circuits the LLM. Lifetime is
@@ -390,7 +392,6 @@ class SpeechRecognitionStatus(StrEnum):
     """
 
     IDLE = 'idle'
-    INTENTS_WAITING = 'intents_waiting'
     ASSISTANT_WAITING = 'assistant_waiting'
 
 
@@ -409,18 +410,16 @@ class WakeWordTrigger(Immutable):
     """One thing an engine listens for, mapped to an assistant mode.
 
     ``value`` is an opaque per-engine string:
-    - Vosk:         the spoken phrase text.
-    - OpenWakeWord: the model id (file stem, e.g. ``hey_jarvis_v0.1``).
-    - Picovoice:    the keyword / ``.ppn`` id (future).
+    - OpenWakeWord:  the model id (file stem, e.g. ``hey_jarvis_v0.1``).
+    - microWakeWord: the model id (file stem, e.g. ``hey_jarvis``).
+    - Picovoice:     the keyword / ``.ppn`` id (future).
 
     Triggers are add/remove only — there is no per-trigger enable flag; a trigger's
     presence means it is active (subject to the engine's enable + its mode being in
     ``enabled_wake_modes``).
 
     ``sensitivity`` (0.0-1.0, default 0.5) is how readily the trigger fires — higher
-    is more sensitive. It only applies to confidence-scored engines (OpenWakeWord),
-    where the engine activates when ``confidence >= 1 - sensitivity``; phrase-match
-    engines (Vosk) ignore it.
+    is more sensitive: the engine activates when ``confidence >= 1 - sensitivity``.
     """
 
     id: str
@@ -456,9 +455,9 @@ class WakeWordEngineConfig(Immutable):
     triggers: tuple[WakeWordTrigger, ...]
 
 
-# Canonical mode order — seed/rendering rely on it being stable.
+# Canonical mode order — seed/rendering rely on it being stable. Leaves out the
+# retired ``INTENTS``.
 _MODE_ORDER: tuple[WakeMode, ...] = (
-    WakeMode.INTENTS,
     WakeMode.QUICK_CHAT,
     WakeMode.CONVERSATION,
     WakeMode.STOP_TALKING,
@@ -466,143 +465,128 @@ _MODE_ORDER: tuple[WakeMode, ...] = (
 )
 
 
+# Home Assistant starts off: until the Wyoming satellite is set up, its wake word
+# has nowhere to send the user's voice. Its default trigger is still added, but the
+# model isn't loaded while the mode is off. Turning the satellite on or off does the
+# same to this mode.
+_DEFAULT_ENABLED_WAKE_MODES: tuple[WakeMode, ...] = tuple(
+    mode for mode in _MODE_ORDER if mode != WakeMode.HOME_ASSISTANT
+)
+
+
 def order_wake_modes(modes: Iterable[WakeMode]) -> tuple[WakeMode, ...]:
     """Return *modes* deduplicated in canonical :data:`_MODE_ORDER` order."""
     present = set(modes)
     return tuple(mode for mode in _MODE_ORDER if mode in present)
-_DEFAULT_MODE_PHRASES: dict[WakeMode, tuple[str, ...]] = {
-    WakeMode.INTENTS: (INTENTS_WAKE_WORD,),
-    WakeMode.QUICK_CHAT: (ASSISTANT_QUICK_CHAT_WAKE_PHRASE,),
-    WakeMode.CONVERSATION: (ASSISTANT_CONVERSATION_WAKE_WORD,),
-    WakeMode.STOP_TALKING: (ASSISTANT_STOP_TALKING_PHRASE,),
-    WakeMode.HOME_ASSISTANT: (HOME_ASSISTANT_WAKE_PHRASE,),
-}
-
-# (mode, phrases) entries — the source for seeding/migrating Vosk triggers.
-_SlotEntry = tuple[WakeMode, tuple[str, ...]]
 
 
-def _default_slot_entries() -> list[_SlotEntry]:
-    return [(mode, _DEFAULT_MODE_PHRASES[mode]) for mode in _MODE_ORDER]
+# The wake words a fresh install starts with. Their models ship inside the
+# ``pymicro-wakeword`` package, so they work offline; the service copies them into
+# place (see ``microwakeword_engine.install_default_models``). Each sensitivity is
+# ``1 - probability_cutoff`` from the *bundled* manifest — the download catalog
+# carries a different ``okay_nabu`` build with a different cutoff. The ids are
+# deterministic so default state serializes identically across runs.
+DEFAULT_MICROWAKEWORD_TRIGGERS: tuple[WakeWordTrigger, ...] = (
+    WakeWordTrigger(
+        id='default:quick_chat',
+        label='Hey Jarvis',
+        mode=WakeMode.QUICK_CHAT,
+        value='hey_jarvis',
+        sensitivity=1 - 0.97,
+    ),
+    WakeWordTrigger(
+        id='default:home_assistant',
+        label='Okay Nabu',
+        mode=WakeMode.HOME_ASSISTANT,
+        value='okay_nabu',
+        sensitivity=1 - 0.97,
+    ),
+)
+
+_WAKE_ENGINES_KEY = 'speech_recognition:wake_engines'
+
+# Vosk used to be a wake engine. Its name lives on only in persisted configs,
+# where it is dropped on load.
+_RETIRED_VOSK_ENGINE = 'vosk'
 
 
-def _legacy_slot_entries() -> list[_SlotEntry]:
-    """Build slot entries from the Phase-1 persistent keys (one-shot migration).
-
-    Phase 1 stored four single-phrase keys. When neither ``wake_engines`` nor
-    ``wake_slots`` is present we read those so a branch user doesn't lose their
-    phrases on upgrade. The legacy keys then go stale.
-    """
-    legacy_phrase = {
-        WakeMode.INTENTS: read_from_persistent_store(
-            'speech_recognition:intents_wake_word',
-            default=INTENTS_WAKE_WORD,
-        ),
-        WakeMode.QUICK_CHAT: read_from_persistent_store(
-            'speech_recognition:quick_chat_wake_phrase',
-            default=ASSISTANT_QUICK_CHAT_WAKE_PHRASE,
-        ),
-        WakeMode.CONVERSATION: read_from_persistent_store(
-            'speech_recognition:conversation_wake_phrase',
-            default=ASSISTANT_CONVERSATION_WAKE_WORD,
-        ),
-        WakeMode.STOP_TALKING: read_from_persistent_store(
-            'speech_recognition:stop_talking_phrase',
-            default=ASSISTANT_STOP_TALKING_PHRASE,
-        ),
-        # Postdates the Phase-1 layout, so it has no legacy key to read.
-        WakeMode.HOME_ASSISTANT: HOME_ASSISTANT_WAKE_PHRASE,
-    }
-    return [(mode, (legacy_phrase[mode],)) for mode in _MODE_ORDER]
-
-
-def _vosk_triggers_from_entries(
-    entries: list[_SlotEntry],
-) -> tuple[WakeWordTrigger, ...]:
-    """Expand (mode, phrases) entries into one trigger per phrase.
-
-    Seed/migrated triggers get *deterministic* ids (``<mode>-<index>``) so default
-    state serializes identically across runs (snapshot-stable); user-added
-    triggers get uuids at runtime.
-    """
-    triggers: list[WakeWordTrigger] = []
-    for mode, phrases in entries:
-        for index, phrase in enumerate(phrases):
-            triggers.append(
-                WakeWordTrigger(
-                    id=f'{mode.value}-{index}',
-                    label=phrase,
-                    mode=mode,
-                    value=phrase,
-                ),
-            )
-    return tuple(triggers)
-
-
-def _default_engine_configs(
-    vosk_entries: list[_SlotEntry] | None = None,
-) -> tuple[WakeWordEngineConfig, ...]:
-    return (
-        WakeWordEngineConfig(
-            engine=WakeWordEngineName.VOSK,
-            enabled=True,
-            triggers=_vosk_triggers_from_entries(
-                vosk_entries if vosk_entries is not None else _default_slot_entries(),
-            ),
-        ),
-        WakeWordEngineConfig(
-            engine=WakeWordEngineName.OPENWAKEWORD,
-            enabled=False,
-            triggers=(),
-        ),
-        WakeWordEngineConfig(
-            engine=WakeWordEngineName.MICROWAKEWORD,
-            enabled=False,
-            triggers=(),
-        ),
+def _empty_engine_configs() -> tuple[WakeWordEngineConfig, ...]:
+    """Return every engine, disabled and without triggers."""
+    return tuple(
+        WakeWordEngineConfig(engine=engine, enabled=False, triggers=())
+        for engine in WakeWordEngineName
     )
 
 
-def _parse_wake_slots() -> list[tuple[WakeMode, tuple[str, ...], bool]] | None:
-    """Parse the legacy ``wake_slots`` blob as (mode, phrases, enabled), or None.
+def _fresh_install_engine_configs() -> tuple[WakeWordEngineConfig, ...]:
+    """Return the engines a device with no earlier settings starts with."""
+    return tuple(
+        WakeWordEngineConfig(
+            engine=config.engine,
+            enabled=True,
+            triggers=DEFAULT_MICROWAKEWORD_TRIGGERS,
+        )
+        if config.engine == WakeWordEngineName.MICROWAKEWORD
+        else config
+        for config in _empty_engine_configs()
+    )
 
-    Returns None when the key is absent or malformed. Carries each slot's old
-    ``enabled`` flag so migration can honour a disabled assistant / disabled modes
-    (the new model dropped per-trigger enable).
+
+def _predates_wake_engines() -> bool:
+    """Whether a device without persisted wake engines was set up by v1.5-v2.0.
+
+    Those releases had built-in Vosk wake phrases and persisted only on/off
+    switches. Only meaningful while ``wake_engines`` is absent: the old key is
+    never deleted.
     """
-    raw = read_from_persistent_store('speech_recognition:wake_slots', default=None)
+    return (
+        read_from_persistent_store(
+            'speech_recognition:is_intents_active',
+            default=None,
+        )
+        is not None
+    )
+
+
+def _had_wake_trigger(
+    matches: Callable[[PersistedWakeEngine, PersistedWakeTrigger], bool],
+) -> bool:
+    """Whether a *persisted* trigger of an enabled engine satisfies *matches*.
+
+    True for a device from before ``wake_engines``, whose built-in phrases were
+    all on Vosk and included the Shortcut one. Must be read before the service
+    registers its persistence: that rewrites ``wake_engines`` without anything
+    retired, which is what makes this true only once.
+    """
+    raw = read_from_persistent_store(_WAKE_ENGINES_KEY, default=None)
     if not raw:
-        return None
+        return _predates_wake_engines()
     try:
-        slots = json.loads(raw)
-        parsed: list[tuple[WakeMode, tuple[str, ...], bool]] = []
-        for slot in slots:
-            mode = WakeMode(slot['mode'])
-            phrases = tuple(slot.get('phrases') or _DEFAULT_MODE_PHRASES[mode])
-            parsed.append((mode, phrases, bool(slot.get('enabled', True))))
-    except (json.JSONDecodeError, TypeError, KeyError, ValueError):
-        return None
-    return parsed
+        entries: list[PersistedWakeEngine] = json.loads(raw)
+        return any(
+            entry['enabled'] and matches(entry, trigger)
+            for entry in entries
+            for trigger in entry['triggers']
+        )
+    except (json.JSONDecodeError, TypeError, KeyError):
+        return False
 
 
-def _migrate_from_wake_slots() -> tuple[WakeWordEngineConfig, ...]:
-    """Build engine configs from the old ``wake_slots`` blob (or legacy keys)."""
-    raw = read_from_persistent_store('speech_recognition:wake_slots', default=None)
-    if not raw:
-        return _default_engine_configs(_legacy_slot_entries())
-    parsed = _parse_wake_slots()
-    if parsed is None:  # present but malformed
-        return _default_engine_configs()
-    # This blob migrates only the phrases (trigger set); the per-mode arm/disarm
-    # now lives in ``enabled_wake_modes`` (fresh-defaults on). A slot the user had
-    # disabled here maps to "removed" — its phrase isn't carried over.
-    entries: list[_SlotEntry] = [
-        (mode, phrases) for mode, phrases, enabled in parsed if enabled
-    ]
-    return _default_engine_configs(entries)
+def had_vosk_wake_phrases() -> bool:
+    """Whether the persisted settings still rely on Vosk wake phrases."""
+    return _had_wake_trigger(
+        lambda entry, _: entry['engine'] == _RETIRED_VOSK_ENGINE,
+    )
 
 
-def _config_from_json(entry: dict) -> WakeWordEngineConfig:
+def had_shortcut_wake_triggers() -> bool:
+    """Whether the persisted settings still rely on the Shortcut wake mode."""
+    return _had_wake_trigger(
+        lambda _, trigger: trigger['mode'] == WakeMode.INTENTS.value,
+    )
+
+
+def _config_from_json(entry: PersistedWakeEngine) -> WakeWordEngineConfig:
     """Rebuild one engine config from its persisted JSON dict."""
     return WakeWordEngineConfig(
         engine=WakeWordEngineName(entry['engine']),
@@ -618,16 +602,17 @@ def _config_from_json(entry: dict) -> WakeWordEngineConfig:
                 sensitivity=clamp_sensitivity(trigger.get('sensitivity', 0.5)),
             )
             for trigger in entry.get('triggers', [])
+            if trigger['mode'] != WakeMode.INTENTS.value
         ),
     )
 
 
 def _load_enabled_wake_modes() -> tuple[WakeMode, ...]:
-    """Which wake modes are armed. Fresh installs get every mode on.
+    """Which wake modes are armed. Fresh installs get all but Home Assistant.
 
     Persisted as a JSON list of mode values under ``enabled_wake_modes``. Legacy
     assistant on/off keys are deliberately ignored — a device that had the
-    assistant off comes back with everything on (product decision). Unknown values
+    assistant off comes back with the defaults (product decision). Unknown values
     are dropped and ``STOP_TALKING`` (no switch) is always armed.
     """
     stored: object = read_from_persistent_store(
@@ -635,7 +620,7 @@ def _load_enabled_wake_modes() -> tuple[WakeMode, ...]:
         default=None,
     )
     if not isinstance(stored, list):
-        return _MODE_ORDER
+        return _DEFAULT_ENABLED_WAKE_MODES
     by_value = {mode.value: mode for mode in _MODE_ORDER}
     enabled = {by_value[value] for value in stored if value in by_value}
     enabled.add(WakeMode.STOP_TALKING)
@@ -643,25 +628,37 @@ def _load_enabled_wake_modes() -> tuple[WakeMode, ...]:
 
 
 def _load_wake_engines() -> tuple[WakeWordEngineConfig, ...]:
-    """Load wake engines from persistent storage, migrating/falling back.
+    """Load wake engines from persistent storage.
 
     Stored as a JSON list of ``{engine, enabled, triggers:[{id,label,mode,value,
-    enabled}]}``. Absent → migrate the old ``wake_slots`` key. Malformed → defaults.
-    Always ensures every :class:`WakeWordEngineName` is represented.
+    sensitivity}]}``. Absent → the fresh-install defaults, or nothing enabled on a
+    device upgraded from before this key existed. Malformed → nothing enabled.
+    Always ensures every :class:`WakeWordEngineName` is represented; an engine the
+    stored list doesn't mention is added disabled and empty, so an upgrade never
+    switches on a wake word the user didn't choose.
     """
-    raw = read_from_persistent_store('speech_recognition:wake_engines', default=None)
+    raw = read_from_persistent_store(_WAKE_ENGINES_KEY, default=None)
     if not raw:
-        return _migrate_from_wake_slots()
+        return (
+            _empty_engine_configs()
+            if _predates_wake_engines()
+            else _fresh_install_engine_configs()
+        )
     try:
-        data = json.loads(raw)
-        configs = [_config_from_json(entry) for entry in data]
+        entries: list[PersistedWakeEngine] = json.loads(raw)
+        configs = [
+            _config_from_json(entry)
+            for entry in entries
+            # Filtered before parsing: the name is no longer a
+            # ``WakeWordEngineName``, so parsing it would raise and discard the
+            # user's other engines along with it.
+            if entry['engine'] != _RETIRED_VOSK_ENGINE
+        ]
     except (json.JSONDecodeError, TypeError, KeyError, ValueError):
-        return _default_engine_configs()
+        return _empty_engine_configs()
     present = {config.engine for config in configs}
     configs.extend(
-        config
-        for config in _default_engine_configs()
-        if config.engine not in present
+        config for config in _empty_engine_configs() if config.engine not in present
     )
     return tuple(configs)
 
@@ -675,7 +672,7 @@ class SpeechRecognitionState(Immutable):
     )
     # Wake modes currently armed. A mode absent here has its wake triggers dropped
     # (EnginesManager) and any stray detection swallowed (reducer). STOP_TALKING is
-    # always armed and has no switch; fresh installs default to every mode on.
+    # always armed and has no switch; only HOME_ASSISTANT starts off.
     enabled_wake_modes: tuple[WakeMode, ...] = field(
         default_factory=_load_enabled_wake_modes,
     )

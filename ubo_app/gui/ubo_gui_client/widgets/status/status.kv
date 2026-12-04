@@ -4,30 +4,31 @@
   AnchorLayout:
     padding: 0, root.padding_top, 0, root.padding_bottom
 
+    # The icon and the text keep their natural heights and are centered as one
+    # group, so they never overlap; `fitted_text_font_size` shrinks a long text
+    # until the group fits the page. Padding and spacing match the constants in
+    # __init__.py, which measures the same layout.
     BoxLayout:
-      anchor: 'center', 'top'
       orientation: 'vertical'
-      padding: dp(50)
+      padding: dp(20), 0
       spacing: dp(10)
 
-      BoxLayout:
-        orientation: 'horizontal'
-        size_hint: 1, 1 if root.icon else None
-        height: self.minimum_height if root.icon else 0
+      Widget:
+
+      Label:
+        text: root.icon
+        size_hint: 1, None
+        height: self.texture_size[1] if root.icon else 0
         opacity: 1 if root.icon else 0
-        Label:
-          text: root.icon
-          size_hint: 1, None
-          text_width: self.width
-          height: self.texture_size[1]
-          font_size: dp(root.icon_size)
-          halign: 'center'
+        font_size: dp(root.icon_size)
+        halign: 'center'
 
       Label:
         text: root.text
         text_size: self.width, None
-        font_size: dp(root.text_font_size)
-        halign: 'center'
-        valign: 'middle'
+        size_hint: 1, None
         height: self.texture_size[1]
-        size_hint: 1, 1
+        font_size: dp(root.fitted_text_font_size)
+        halign: 'center'
+
+      Widget:

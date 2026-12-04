@@ -22,7 +22,6 @@ from ubo_app.store.services.assistant import (
 )
 from ubo_app.store.services.rgb_ring import (
     RgbRingBlankAction,
-    RgbRingSetAllAction,
 )
 from ubo_app.store.services.speech_recognition import (
     SpeechRecognitionAction,
@@ -33,7 +32,6 @@ from ubo_app.store.services.speech_recognition import (
     SpeechRecognitionIntent,
     SpeechRecognitionRemoveCommandAction,
     SpeechRecognitionReportIntentDetectionAction,
-    SpeechRecognitionReportIntentTimeoutAction,
     SpeechRecognitionReportSpeechAction,
     SpeechRecognitionReportWakeWordDetectionAction,
     SpeechRecognitionRunCommandAction,
@@ -142,8 +140,7 @@ def _model_pool(
 ) -> tuple[str, ...] | None:
     """Return *engine*'s on-disk model pool, or None if it doesn't have one.
 
-    Vosk matches spoken phrases rather than per-wake-word model files, so it has
-    no pool and nothing to delete.
+    An engine without per-wake-word model files has no pool and nothing to delete.
     """
     if engine == WakeWordEngineName.OPENWAKEWORD:
         return state.openwakeword_models
@@ -204,11 +201,9 @@ def _apply_wake_mode(
 
     Shared by audio-stream detections (`SpeechRecognitionReportWakeWordDetection
     Action`) and Infrared-bound triggers (`SpeechRecognitionTriggerModeAction`):
-    INTENTS arms the command listener (blue ring) when idle; QUICK_CHAT/
-    CONVERSATION start the assistant when idle; STOP_TALKING stops it talking —
-    or, while the command listener is armed, dismisses that window instead;
-    HOME_ASSISTANT hands the utterance to the Wyoming satellite instead of the
-    on-device assistant.
+    QUICK_CHAT/CONVERSATION start the assistant when idle; STOP_TALKING stops it
+    talking; HOME_ASSISTANT hands the utterance to the Wyoming satellite instead
+    of the on-device assistant. The retired INTENTS does nothing.
 
     ``enforce_mode_gate`` makes the per-mode ``enabled_wake_modes`` switches
     authoritative here in the (pure) reducer: the audio-detection path enforces
@@ -240,14 +235,6 @@ def _apply_wake_mode(
         # This mode's switch is off — swallow the wake without acting on it.
         return CompleteReducerResult(state=_idle(state), actions=[])
     if (
-        mode == WakeMode.INTENTS
-        and state.status == SpeechRecognitionStatus.IDLE
-    ):
-        return CompleteReducerResult(
-            state=replace(state, status=SpeechRecognitionStatus.INTENTS_WAITING),
-            actions=[RgbRingSetAllAction(color=(0, 0, 255))],
-        )
-    if (
         mode in _ASSISTANT_MODES
         and state.status == SpeechRecognitionStatus.IDLE
     ):
@@ -264,13 +251,6 @@ def _apply_wake_mode(
             ],
         )
     if mode == WakeMode.STOP_TALKING:
-        if state.status == SpeechRecognitionStatus.INTENTS_WAITING:
-            # Dismiss the voice-shortcut window early — there is no assistant to
-            # silence, the user just wants out of it without waiting for timeout.
-            return CompleteReducerResult(
-                state=_idle(state),
-                actions=[ACKNOWLEDGMENT_ACTION],
-            )
         return CompleteReducerResult(
             state=_idle(state),
             actions=[
@@ -467,7 +447,7 @@ def reducer(
                 state,
                 trigger.mode,
                 trigger.label or phrase or trigger.value,
-                engine_name or 'vosk',
+                engine_name,
             )
 
         case SpeechRecognitionTriggerModeAction(
@@ -595,8 +575,7 @@ def reducer(
         # --- intents / speech reporting ------------------------------------
 
         case SpeechRecognitionSetAssistantListeningAction(active=True):
-            # Arm stage-1 alongside a quick-chat session. Only from rest: an armed
-            # command window (INTENTS_WAITING) outranks it.
+            # Arm stage-1 alongside a quick-chat session, unless already armed.
             if state.status != SpeechRecognitionStatus.IDLE:
                 return state
             return replace(
@@ -618,8 +597,6 @@ def reducer(
                 action_keys=action.intent.action_keys,
                 phrase=action.text,
             )
-            if state.status == SpeechRecognitionStatus.INTENTS_WAITING:
-                return CompleteReducerResult(state=_idle(state), events=[event])
             if state.status == SpeechRecognitionStatus.ASSISTANT_WAITING:
                 # Stage 1: run the command and end the quick-chat session, so the
                 # utterance is discarded instead of being answered by the LLM.
@@ -635,16 +612,6 @@ def reducer(
                 )
             # IDLE — a late or duplicate detection. Dropping it is what keeps the
             # command exactly-once.
-            return state
-
-        case SpeechRecognitionReportIntentTimeoutAction():
-            # No command was recognised within the listening window; leave
-            # listening mode and clear the listening indicator.
-            if state.status == SpeechRecognitionStatus.INTENTS_WAITING:
-                return CompleteReducerResult(
-                    state=replace(state, status=SpeechRecognitionStatus.IDLE),
-                    actions=[ACKNOWLEDGMENT_ACTION],
-                )
             return state
 
         case SpeechRecognitionReportSpeechAction():

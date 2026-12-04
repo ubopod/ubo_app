@@ -33,6 +33,7 @@ from ubo_app.store.core.view_computation import (
     compute_view_from_root_state,
     get_notification_view_data,
 )
+from ubo_app.store.services.audio import NotificationSoundLevel
 from ubo_app.store.services.chat import (
     ChatMessage,
     ChatMessageKind,
@@ -273,6 +274,30 @@ def test_compute_status_bar_data_collects_ui_state(
         ('spinner', None),
         ('progress', 0.25),
     ]
+
+
+@pytest.mark.parametrize(
+    ('level', 'symbols'),
+    [
+        (NotificationSoundLevel.ALL, []),
+        (NotificationSoundLevel.IMPORTANT, ['\U000f00a0']),
+        (NotificationSoundLevel.SILENT, ['\U000f009b']),
+    ],
+)
+def test_compute_status_bar_shows_sound_level_in_header(
+    level: NotificationSoundLevel,
+    symbols: list[str],
+) -> None:
+    """A quieted device says so in the top bar, never among the footer icons."""
+    status = compute_status_bar_data(
+        _root(
+            MainState(),
+            audio=SimpleNamespace(is_recording=False, notification_sound_level=level),
+        ),
+    )
+
+    assert [icon.symbol for icon in status.header_icons] == symbols
+    assert status.icons == ()
 
 
 def test_compute_status_bar_ignores_malformed_icon_source() -> None:

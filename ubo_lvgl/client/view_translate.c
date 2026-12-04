@@ -642,6 +642,17 @@ void ubo_view_render_status_bar(const uint8_t *value, size_t value_len) {
             s.icons = ic;
             s.icon_count = (int)n;
         }
+        if (sb.header_icons) {
+            size_t n = sb.header_icons->items_count;
+            ubo_status_icon *ic = arena_take(&a, malloc((n ? n : 1) * sizeof(*ic)));
+            for (size_t i = 0; ic && i < n; i++) {
+                char *sym = strip_markup(&a, sb.header_icons->items[i].symbol);
+                ic[i].symbol = sym ? sym : "";
+                ic[i].color = color_map(sb.header_icons->items[i].color);
+            }
+            s.header_icons = ic;
+            s.header_icon_count = (int)n;
+        }
         ubo_lvgl_set_status_bar(&s);
     } else {
         DECODE_FAIL("StatusBarData");

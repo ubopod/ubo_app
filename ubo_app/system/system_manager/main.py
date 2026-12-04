@@ -60,10 +60,12 @@ def serialize_response(response: str | bytes | None) -> bytes:
 def handle_command(command: str, connection: socket.socket) -> None:
     try:
         header, *arguments = command.split()
-        if header == 'led':
+        if header == 'led' and arguments != ['watch']:
             led_manager.run_command_thread_safe(arguments)
         else:
             handlers = {
+                # `led watch` streams the ring's lit/dark changes.
+                'led': lambda _: led_manager.watch_lit(),
                 'docker': docker_handler,
                 'service': service_handler,
                 'users': users_handler,

@@ -8,6 +8,12 @@ set(NANOPB "${UBO_ROOT}/third_party/nanopb")
 
 # Uniform with the desktop cmake flag: -DUBO_TRANSPORT=grpc_web selects the
 # Envoy/esp_http_client path; default tcp_lite is the raw-TCP path.
+#
+# KNOWN LIMITATION: assistant speech doesn't play properly over grpc_web. Core
+# sends it in ~48 KB frames, and only the tcp_lite server (ubo_app/rpc/mcu_audio.py)
+# splits, orders and paces them for microcontrollers. Over grpc_web, the ESP32-C6
+# is silent (its playback buffer is 16 KB) and the ESP32-S3 drops words.
+# grpc_web was the starting point and is no longer maintained here: use tcp_lite.
 if(NOT DEFINED UBO_TRANSPORT)
     set(UBO_TRANSPORT "tcp_lite")
 endif()

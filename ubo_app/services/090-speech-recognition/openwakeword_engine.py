@@ -2,7 +2,7 @@
 
 A dedicated wake-word engine (detection only, no speech recognition) built on the
 shared :class:`WakeWordRecognitionMixin` so the :class:`EnginesManager` can drive
-it exactly like the Vosk wake-word path: audio arrives via ``queue_audio_chunk``
+it exactly like the microWakeWord path: audio arrives via ``queue_audio_chunk``
 and detections are pushed onto ``woke_word_recognitions_queue``.
 """
 

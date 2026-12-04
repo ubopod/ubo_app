@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 class MenuAppHeader(UboApp):
     notification_widgets: dict[str, tuple[object, Widget]]
     progress_layout: BoxLayout
+    header_icons_layout: BoxLayout
 
     @mainthread
     def handle_is_header_visible_change(
@@ -53,6 +54,18 @@ class MenuAppHeader(UboApp):
             spacing=dp(2),
         )
         self.header_content.add_widget(self.progress_layout)
+
+        # Right-aligned icons like the notification sound level; the renderer
+        # pads them clear of the recording/replaying sign at the same edge.
+        self.header_icons_layout = BoxLayout(
+            orientation='horizontal',
+            size_hint=(None, 1),
+            pos_hint={'right': 1},
+        )
+        self.header_icons_layout.bind(
+            minimum_width=self.header_icons_layout.setter('width'),
+        )
+        self.header_content.add_widget(self.header_icons_layout)
 
         self.recording_sign = Label(
             text='󰑊',

@@ -399,6 +399,19 @@ def compute_status_bar_data(state: RootState) -> StatusBarData:
         False,
     )
 
+    # Shown in the top bar, not among the footer icons, so a quieted device
+    # does not look broken.
+    header_icons: tuple[StatusIconData, ...] = ()
+    notification_sound_level = getattr(
+        getattr(state, 'audio', None),
+        'notification_sound_level',
+        None,
+    )
+    if notification_sound_level is not None:
+        sound_level_icon = notification_sound_level.get_status_icon()
+        if sound_level_icon is not None:
+            header_icons = (StatusIconData(symbol=sound_level_icon, color='white'),)
+
     return StatusBarData(
         title=_hostname_title(),
         is_recording=is_recording,
@@ -409,6 +422,7 @@ def compute_status_bar_data(state: RootState) -> StatusBarData:
         temperature=temperature,
         light_level=light_level,
         icons=icons,
+        header_icons=header_icons,
     )
 
 

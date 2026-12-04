@@ -11,6 +11,7 @@ from pipecat.frames.frames import (
     OutputAudioRawFrame,
     OutputImageRawFrame,
     StartFrame,
+    TTSStoppedFrame,
 )
 from pipecat.transports.base_output import BaseOutputTransport
 from pipecat.transports.base_transport import TransportParams
@@ -65,6 +66,12 @@ class UboOutputTransport(BaseOutputTransport):
             self._assistance_id = uuid.uuid4().hex
             self._audio_assistance_index = 0
             self._video_assistance_index = 0
+        if isinstance(frame, (InterruptionFrame, TTSStoppedFrame)):
+            # Pipecat's stream resamplers keep the end of each stream inside
+            # their filter; drop it so it isn't played at the start of the next
+            # utterance (pipecat's own output transport resets the same way).
+            for resampler in self._resamplers.values():
+                await resampler.reset()
         # NB: don't dispatch a ``sample=None`` sentinel on ``TTSStoppedFrame``
         # here. In the live pipeline that frame fires after *each utterance*
         # (per sentence), not at the end of the conversation turn — emitting
@@ -124,9 +131,8 @@ class UboOutputTransport(BaseOutputTransport):
         """
         try:
             audio = frame.audio
-            # Split large frames into small, whole-sample-aligned chunks so
-            # memory-constrained clients can decode each ``AudioSample`` (see
-            # ``MAX_AUDIO_CHUNK_BYTES``). Alignment keeps a 16-bit sample from
+            # Split frames larger than ``MAX_AUDIO_CHUNK_BYTES`` into
+            # whole-sample-aligned chunks. Alignment keeps a 16-bit sample from
             # being split across two chunks. ``len(audio) or 1`` preserves the
             # single-frame behavior for an (empty) keepalive frame.
             align = 2 * max(frame.num_channels, 1)

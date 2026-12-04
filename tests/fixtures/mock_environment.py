@@ -466,7 +466,11 @@ def mock_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         ubo_app.utils.server,
         'send_command',
-        lambda command, *_, has_output=False: Fake(
+        # A stream (`has_output_stream`) is never available here: `None` is what
+        # the real `send_command` returns when it can't reach the server.
+        lambda command, *_, has_output=False, has_output_stream=False: None
+        if has_output_stream
+        else Fake(
             _Fake__await_value={'connection': NetState.CONNECTED}.get(command, 'done')
             if has_output
             else 0,  # python-fake will ignore `await_value` if it is `None`

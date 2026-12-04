@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import io
 import json
 import shutil
@@ -28,7 +29,10 @@ from typing_extensions import override
 
 from ubo_app.engines.microwakeword_catalog import MODELS_DIR
 from ubo_app.logger import logger
-from ubo_app.store.services.speech_recognition import WakeWordEngineName
+from ubo_app.store.services.speech_recognition import (
+    DEFAULT_MICROWAKEWORD_TRIGGERS,
+    WakeWordEngineName,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -36,10 +40,13 @@ if TYPE_CHECKING:
     from abstraction.wake_word_recognition_mixin import WakeTrigger
     from pymicro_wakeword import MicroWakeWord, MicroWakeWordFeatures
 
+    from ubo_app.store.services.speech_recognition import WakeWordTrigger
+
 __all__ = [
     'MODELS_DIR',
     'MicroWakeWordEngine',
     'delete_model',
+    'install_default_models',
     'install_uploaded_model',
     'probability_cutoff_for',
     'scan_models',
@@ -226,6 +233,57 @@ def install_uploaded_model(
     finally:
         shutil.rmtree(staging.directory, ignore_errors=True)
     return True
+
+
+def _bundled_models_dir() -> Path | None:
+    """Return the models directory inside the ``pymicro-wakeword`` package.
+
+    Located through its import spec rather than by importing it, which would
+    pull in numpy and the native TFLite library just to find a path.
+    """
+    spec = importlib.util.find_spec('pymicro_wakeword')
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(spec.submodule_search_locations[0]) / 'models'
+
+
+def install_default_models(triggers: Sequence[WakeWordTrigger]) -> None:
+    """Copy the bundled model of each default trigger in *triggers* into place.
+
+    Only the seeded triggers qualify, matched by id: the catalog has a different
+    ``okay_nabu`` build, so filling in a missing model by name could put a build
+    under a user's own trigger that its sensitivity wasn't tuned for. Deleting a
+    model also removes its triggers, so a deleted default is never reinstalled.
+    """
+    default_ids = {trigger.id for trigger in DEFAULT_MICROWAKEWORD_TRIGGERS}
+    installed = scan_models()
+    missing = [
+        trigger.value
+        for trigger in triggers
+        if trigger.id in default_ids and trigger.value not in installed
+    ]
+    if not missing:
+        return
+    source = _bundled_models_dir()
+    if source is None:
+        logger.error('pymicro-wakeword package not installed')
+        return
+    for model_id in missing:
+        staging = staging_paths(model_id)
+        try:
+            staging.directory.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / f'{model_id}.tflite', staging.weights)
+            shutil.copyfile(source / f'{model_id}.json', staging.config)
+            # Weights first, for the reason given in ``install_uploaded_model``.
+            staging.weights.replace(MODELS_DIR / f'{model_id}.tflite')
+            staging.config.replace(MODELS_DIR / f'{model_id}.json')
+        except OSError:
+            logger.exception(
+                'Failed to install default microWakeWord model',
+                extra={'model_id': model_id},
+            )
+        finally:
+            shutil.rmtree(staging.directory, ignore_errors=True)
 
 
 def probability_cutoff_for(model_id: str) -> float | None:

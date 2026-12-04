@@ -97,6 +97,7 @@ from ubo_app.store.services.assistant import (
     AssistantTTSName,
     AssistantUpdateProvidersAction,
     AssistantVoiceChangedEvent,
+    CustomLLMModel,
     ElevenLabsVoiceEntry,
     GenericLLMProvider,
     MoonshineDownloadedModels,
@@ -151,6 +152,7 @@ def _make_run_pipeline_event(  # noqa: PLR0913
     system_prompt: str | None = None,
     enable_tools: bool = False,
     play_locally: bool = True,
+    include_test_tool: bool = False,
 ) -> AssistantRunPipelineEvent:
     """Build the canonical run-pipeline event, resolving providers/model from state."""
     resolved_llm = llm_provider if llm_provider is not None else state.selected_llm
@@ -171,6 +173,7 @@ def _make_run_pipeline_event(  # noqa: PLR0913
         system_prompt=system_prompt,
         enable_tools=enable_tools,
         play_locally=play_locally,
+        include_test_tool=include_test_tool,
         # Resolve per-engine selections so the request handler doesn't fall
         # back to hardcoded module defaults (live and one-shot pipelines must
         # agree on the same Vosk model / Piper voice / Kokoro voice / cloud voice).
@@ -254,6 +257,21 @@ def reducer(
                     llm_name: action.model,
                 },
             )
+            if action.custom_models is not None:
+                new_state = replace(
+                    new_state,
+                    custom_llm_models=(
+                        *(
+                            entry
+                            for entry in state.custom_llm_models
+                            if entry.llm_name != llm_name
+                        ),
+                        *(
+                            CustomLLMModel(llm_name=llm_name, model=model)
+                            for model in dict.fromkeys(action.custom_models)
+                        ),
+                    ),
+                )
             return CompleteReducerResult(
                 state=new_state,
                 events=[
@@ -914,6 +932,7 @@ def reducer(
                         system_prompt=action.system_prompt,
                         enable_tools=action.enable_tools,
                         play_locally=action.play_locally,
+                        include_test_tool=action.include_test_tool,
                     ),
                 ],
             )

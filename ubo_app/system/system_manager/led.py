@@ -5,7 +5,7 @@ import logging
 import time
 import warnings
 from pathlib import Path
-from threading import Thread
+from threading import Condition, Thread
 from typing import TYPE_CHECKING, TypedDict, Unpack, cast
 
 import board
@@ -15,7 +15,7 @@ from fake import Fake
 from ubo_app.logger import get_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from adafruit_blinka.microcontroller.generic_micropython import Pin
 
@@ -81,6 +81,14 @@ class LEDManager:
 
         self.num_leds = NUM_LEDS
         self.pi_5_driver = USE_PI5_LED_DRIVER
+        # Whether any pixel is lit, streamed to `led watch` clients: the ring
+        # sits next to the ambient light sensor, so auto brightness only trusts
+        # a lux reading taken after the ring has been dark for a while.
+        # `_lit_version` counts flips, so a watcher that wakes late still sees
+        # a flash that came and went while it slept.
+        self.is_lit = False
+        self._lit_version = 0
+        self._lit_changed = Condition()
 
         # Initialize the appropriate LED driver based on the platform
         if self.pi_5_driver:
@@ -104,6 +112,39 @@ class LEDManager:
                 pixel_order=ORDER,
             )
 
+    def _show(self: LEDManager) -> None:
+        self.pixels.show()
+        # Without a driver the pixels are a `Fake`, which nothing lights.
+        is_lit = not isinstance(self.pixels, Fake) and any(
+            any(pixel) for pixel in self.pixels
+        )
+        if is_lit == self.is_lit:
+            return
+        with self._lit_changed:
+            self.is_lit = is_lit
+            self._lit_version += 1
+            self._lit_changed.notify_all()
+
+    def watch_lit(self: LEDManager) -> Iterator[str]:
+        """Yield 'lit' or 'dark' now, then on every change, until the client leaves.
+
+        A flash that came and went before this watcher woke up is still
+        reported, as the opposite state followed by the current one.
+        """
+        with self._lit_changed:
+            is_lit, version = self.is_lit, self._lit_version
+        yield 'lit' if is_lit else 'dark'
+        while True:
+            with self._lit_changed:
+                self._lit_changed.wait_for(
+                    lambda seen=version: self._lit_version != seen,
+                )
+                was_lit = is_lit
+                is_lit, version = self.is_lit, self._lit_version
+            if is_lit == was_lit:
+                yield 'dark' if is_lit else 'lit'
+            yield 'lit' if is_lit else 'dark'
+
     def stop(self: LEDManager) -> None:
         self._stop = True
 
@@ -111,8 +152,15 @@ class LEDManager:
         self: LEDManager,
         color: RgbColor,
     ) -> RgbColor:
-        b = self.brightness
-        return (color[0] * b, color[1] * b, color[2] * b)
+        # Round rather than let the pixel buffer truncate, and keep a lit
+        # channel at 1 or above: at the lowest brightness a dim channel would
+        # otherwise drop to 0, turning orange into red or a pixel off.
+        brightness = self.brightness
+        r, g, b = (
+            max(1, round(channel * brightness)) if channel > 0 else 0
+            for channel in color[:3]
+        )
+        return (r, g, b)
 
     def set_brightness(self: LEDManager, b: float) -> None:
         self.brightness = b
@@ -127,7 +175,7 @@ class LEDManager:
             return
         color = self.adjust_brightness(color)
         self.pixels.fill(color)
-        self.pixels.show()
+        self._show()
 
     def blank(self: LEDManager) -> None:
         if not self.led_ring_present:
@@ -153,7 +201,7 @@ class LEDManager:
                 return
             self.pixels[i] = self.adjust_brightness(color)
             time.sleep(wait / 1000)
-            self.pixels.show()
+            self._show()
         time.sleep(5 * wait / 1000)
 
     def fill_downfrom(
@@ -168,7 +216,7 @@ class LEDManager:
         self.pixels[: int(self.num_leds * percentage)] = [color] * int(
             self.num_leds * percentage,
         )
-        self.pixels.show()
+        self._show()
         time.sleep(5 * wait / 1000)
         for i in range(int(self.num_leds * percentage) - 1, -1, -1):
             if self._stop is True:
@@ -176,7 +224,7 @@ class LEDManager:
                 return
             self.pixels[i] = (0, 0, 0)
             time.sleep(wait / 1000)
-            self.pixels.show()
+            self._show()
 
     def progress_wheel_step(self: LEDManager, color: RgbColor) -> None:
         if not self.led_ring_present:
@@ -195,7 +243,7 @@ class LEDManager:
         self.pixels[before] = color
         self.pixels[after] = color
         self.pixels[self.current_bright_one] = color
-        self.pixels.show()
+        self._show()
 
     def wheel(self: LEDManager, pos: int) -> RgbColor:
         # Input a value 0 to 255 to get a color value.
@@ -237,12 +285,8 @@ class LEDManager:
                 for i in range(self.num_leds):
                     pixel_index = (i * 256 // self.num_leds) + j
                     (r, g, b, *_) = self.wheel(pixel_index & 255)
-                    self.pixels[i] = (
-                        r * self.brightness,
-                        g * self.brightness,
-                        b * self.brightness,
-                    )
-                self.pixels.show()
+                    self.pixels[i] = self.adjust_brightness((r, g, b))
+                self._show()
                 time.sleep(wait / 1000 / 256)
             counter += 1
             if counter == rounds:
@@ -264,7 +308,7 @@ class LEDManager:
                     return
                 m = i / dim_steps
                 self.pixels.fill((color[0] * m, color[1] * m, color[2] * m))
-                self.pixels.show()
+                self._show()
                 time.sleep(wait / 10000)
             for i in range(1, dim_steps):
                 if self._stop is True:
@@ -272,7 +316,7 @@ class LEDManager:
                     return
                 j = (dim_steps - i) / dim_steps
                 self.pixels.fill((color[0] * j, color[1] * j, color[2] * j))
-                self.pixels.show()
+                self._show()
                 time.sleep(wait / 10000)
             counter += 1
             if counter == repetitions:
@@ -291,7 +335,7 @@ class LEDManager:
                 self.blank()
                 return
             self.pixels.fill((color[0], color[1], color[2]))
-            self.pixels.show()
+            self._show()
             time.sleep(wait / 1000)
             self.blank()
             time.sleep(1.5 * wait / 1000)
@@ -327,7 +371,7 @@ class LEDManager:
                 shifted = ring[i:] + ring[:i]
                 # for j in self.num_leds
                 self.pixels[:] = shifted
-                self.pixels.show()
+                self._show()
                 time.sleep(wait / 1000)
             counter += 1
             if counter == repetitions:
@@ -344,9 +388,22 @@ class LEDManager:
             int(self.num_leds * percentage)
         )
         self.pixels[:] = ring
-        self.pixels.show()
+        self._show()
 
     def run_command_thread_safe(self: LEDManager, incoming: Sequence[str]) -> None:
+        # A lone brightness change must not cut off a running animation (a
+        # notification blink, the assistant's spinner): auto brightness sends
+        # one whenever the room light changes. The next animation picks it up.
+        if len(incoming) == 2 and incoming[0] == 'set_brightness':
+            brightness_value = float(incoming[1])
+            if 0 < brightness_value <= 1:
+                self.logger.info(
+                    'Setting LED brightness',
+                    extra={'brightness': brightness_value},
+                )
+                self.set_brightness(brightness_value)
+            return
+
         if self._last_thread:
             self.stop()
             self._last_thread.join()
