@@ -6,6 +6,9 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- fix(gui): the generic `status` page no longer draws a multi-line text over
+  its icon. The icon and text are centered as a group, and a text too long for
+  the screen steps its font down until it fits
 - feat(audio): Settings → Hardware → Audio → Notification sounds sets which
   chimes play: All (the default), Important only (high and critical
   notifications) or Silent. The startup, volume, power-off/reboot and wake-word
