@@ -234,6 +234,10 @@ silently become another's.
 | `ring.color` | none — automation-driven | `{"r": …, "g": …, "b": …}` |
 | `ir.send` | one `button` per registered device (from `090-infrared`) | `protocol:scancode` |
 
+**Chimes follow the pod's notification sound level** (Settings → Hardware → Audio → Notification
+sounds). The `chime` command plays at "All" and "Important only" and is muted at "Silent". A
+`notify.rich` chime is a low-importance notification's chime, so only "All" plays it.
+
 **Home Assistant does not send JSON for most platforms**, which is why every command carries its own
 parser instead of sharing one decoder. `notify.send_message` carries a message and nothing else, so
 everything a pod notification can also do — chime, ring blink and colour, flash vs. sticky — needs the

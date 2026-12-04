@@ -177,10 +177,10 @@ message Action {
     AssistantStartListeningAction assistant_start_listening_action = 46;
     AssistantStopListeningAction assistant_stop_listening_action = 47;
     AudioReportSampleAction audio_report_sample_action = 64;
-    AudioSetVolumeAction audio_set_volume_action = 68;
-    AudioToggleMuteStatusAction audio_toggle_mute_status_action = 72;
-    KeypadKeyPressAction keypad_key_press_action = 162;
-    KeypadKeyReleaseAction keypad_key_release_action = 163;
+    AudioSetVolumeAction audio_set_volume_action = 69;
+    AudioToggleMuteStatusAction audio_toggle_mute_status_action = 73;
+    KeypadKeyPressAction keypad_key_press_action = 163;
+    KeypadKeyReleaseAction keypad_key_release_action = 164;
   }
 }
 
@@ -319,6 +319,9 @@ message StatusBarData {
   message Icons {
     repeated StatusIconData items = 1;
   }
+  message HeaderIcons {
+    repeated StatusIconData items = 1;
+  }
   optional string title = 2;
   optional bool is_recording = 3;
   optional bool is_replaying = 4;
@@ -328,6 +331,7 @@ message StatusBarData {
   optional float temperature = 8;
   optional float light_level = 9;
   optional Icons icons = 10;
+  optional HeaderIcons header_icons = 11;
 }
 
 // ── ViewData variants ───────────────────────────────────────────────────────

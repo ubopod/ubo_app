@@ -46,6 +46,7 @@ interface StatusBarProps {
 export function StatusBar({ data, store }: StatusBarProps) {
   const { system } = useAppState();
   const icons = data?.icons?.itemsList ?? [];
+  const headerIcons = data?.headerIcons?.itemsList ?? [];
   const progressNotifications =
     data?.progressNotifications?.itemsList ?? [];
   const clock = data?.clock ?? "";
@@ -85,6 +86,23 @@ export function StatusBar({ data, store }: StatusBarProps) {
     >
       {/* Status icons */}
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flex: 1 }}>
+        {/* Header icons (e.g. notification sound level) lead the strip. */}
+        {headerIcons.map((icon, index) => {
+          const parsed = parseColoredIcon(icon.symbol ?? "");
+          return (
+            <Typography
+              key={`header-${index}`}
+              sx={{
+                fontFamily: "ArimoNerdFont",
+                fontSize: 18,
+                color: themeColor(parsed.color || icon.color) || "text.primary",
+                lineHeight: 1,
+              }}
+            >
+              {parsed.icon}
+            </Typography>
+          );
+        })}
         {icons.map((icon, index) => {
           const parsed = parseColoredIcon(icon.symbol ?? "");
           return (

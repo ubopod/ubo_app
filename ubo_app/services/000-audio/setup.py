@@ -177,6 +177,10 @@ def init_service() -> Subscriptions:
         'audio:recording',
         lambda s: s.audio.is_recording,
     )
+    unregister_sound_level = register_status_bar_dependency(
+        'audio:notification_sound_level',
+        lambda s: s.audio.notification_sound_level,
+    )
 
     # Register home view data provider for decoupled view computation
     unregister_volume_data = register_home_view_data_provider(
@@ -270,6 +274,10 @@ def init_service() -> Subscriptions:
         'audio_state:is_capture_mute',
         lambda state: state.audio.is_capture_mute,
     )
+    register_persistent_store(
+        'audio_state:notification_sound_level',
+        lambda state: state.audio.notification_sound_level,
+    )
 
     output_subscriptions = _init_output_routing()
 
@@ -292,5 +300,6 @@ def init_service() -> Subscriptions:
         store.subscribe_event(AudioStopPlaybackEvent, stop_playback),
         unregister_volume,
         unregister_recording,
+        unregister_sound_level,
         unregister_volume_data,
     ]

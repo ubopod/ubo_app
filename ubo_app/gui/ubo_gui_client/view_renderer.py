@@ -16,7 +16,7 @@ from ubo_gui.menu.types import ActionItem, HeadlessMenu
 from ubo_gui_client.constants import DEBUG_MENU
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from kivy.uix.widget import Widget
     from ubo_bindings.ubo.v1 import (
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         MenuViewData,
         NotificationViewData,
         StatusBarData,
+        StatusIconData,
         ViewData,
     )
 
@@ -1357,6 +1358,37 @@ class ViewRenderer:
         """Update header widgets (recording indicators, progress notifications)."""
         self._render_recording_indicators(status_bar)
         self._render_progress_notifications(status_bar)
+        self._render_header_icons(
+            getattr(status_bar.header_icons, 'items', []) or [],
+        )
+
+    def _render_header_icons(self, header_icons: Sequence[StatusIconData]) -> None:
+        """Update the right-aligned header icons (e.g. notification sound level)."""
+        if not hasattr(self.app, 'header_icons_layout'):
+            return
+        from kivy.metrics import dp
+        from kivy.uix.label import Label
+
+        layout = self.app.header_icons_layout
+        layout.clear_widgets()
+        for icon_data in header_icons:
+            layout.add_widget(
+                Label(
+                    text=icon_data.symbol,
+                    color=icon_data.color,
+                    font_size=dp(20),
+                    font_features='fill=0',
+                    size_hint=(None, 1),
+                    width=dp(22),
+                    markup=True,
+                ),
+            )
+        # The recording/replaying sign sits at the same edge: keep clear of it.
+        is_sign_visible = any(
+            getattr(self.app, name, None) in self.app.header_content.children
+            for name in ('recording_sign', 'replaying_sign')
+        )
+        layout.padding = (0, 0, dp(22) if is_sign_visible else 0, 0)
 
     def _render_recording_indicators(self, status_bar: StatusBarData) -> None:
         """Update recording and replaying indicator widgets."""

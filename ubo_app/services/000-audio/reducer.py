@@ -37,6 +37,7 @@ from ubo_app.store.services.audio import (
     AudioSelectOutputAction,
     AudioSetLineoutAutoSwitchAction,
     AudioSetMuteStatusAction,
+    AudioSetNotificationSoundLevelAction,
     AudioSetVolumeAction,
     AudioStartRecordingAction,
     AudioState,
@@ -45,8 +46,9 @@ from ubo_app.store.services.audio import (
     AudioStopRecordingAction,
     AudioToggleMuteStatusAction,
     AudioToggleRecordingAction,
+    NotificationSoundLevel,
 )
-from ubo_app.store.services.notifications import Chime
+from ubo_app.store.services.notifications import Chime, Importance
 from ubo_app.store.status_icons.types import StatusIconsRegisterAction
 
 if TYPE_CHECKING:
@@ -100,6 +102,18 @@ def _recall_volume(
         (item.volume for item in output_volumes if item.output == output),
         default,
     )
+
+
+def _is_chime_allowed(
+    level: NotificationSoundLevel,
+    importance: Importance | None,
+) -> bool:
+    """Whether a chime of ``importance`` may play at ``level``."""
+    if importance is None or level == NotificationSoundLevel.ALL:
+        return True
+    if level == NotificationSoundLevel.IMPORTANT:
+        return importance in (Importance.CRITICAL, Importance.HIGH)
+    return False
 
 
 def reducer(
@@ -245,7 +259,15 @@ def reducer(
                 ],
             )
 
+        case AudioSetNotificationSoundLevelAction():
+            return state(notification_sound_level=action.level)
+
         case AudioPlayChimeAction():
+            if not _is_chime_allowed(
+                state.notification_sound_level,
+                action.importance,
+            ):
+                return state
             return CompleteReducerResult(
                 state=state,
                 events=[

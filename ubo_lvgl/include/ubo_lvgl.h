@@ -211,6 +211,9 @@ typedef struct {
     double light_level; /* 0..1 */
     const ubo_status_icon *icons;
     int icon_count;
+    /* Top-bar icons (e.g. notification sound level), left of the signs. */
+    const ubo_status_icon *header_icons;
+    int header_icon_count;
 } ubo_status_bar;
 
 /* ------------------------------------------------------------------------- */

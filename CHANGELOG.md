@@ -6,6 +6,15 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- feat(audio): Settings → Hardware → Audio → Notification sounds sets which
+  chimes play: All (the default), Important only (high and critical
+  notifications) or Silent. The startup, volume, power-off/reboot and wake-word
+  chimes always play; the ring still blinks and the screen reader still reads.
+  At any level but All, a bell icon in the top status bar shows it: bell-sleep
+  for Important only, bell-off for Silent. The Home Assistant `chime` command is
+  muted at Silent. `StatusBarData` gains `header_icons`, drawn in the top bar by
+  every client; the new `AudioSetNotificationSoundLevelAction` renumbers the
+  Action oneof after it, so clients must be rebuilt with this release
 - feat(speech-recognition): the on-device voice commands move from Settings →
   Accessibility → Voice Shortcuts to Settings → Assistant → Local Commands, just
   below Wake Up, so every voice feature is under Assistant. Saved commands and

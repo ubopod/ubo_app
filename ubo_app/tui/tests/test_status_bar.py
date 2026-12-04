@@ -34,6 +34,13 @@ class _StatusBarData:
     is_recording_audio: bool = False
     progress_notifications: _ProgressContainer | None = None
     icons: _IconsContainer | None = None
+    header_icons: _IconsContainer | None = None
+
+
+@dataclass
+class _Icon:
+    symbol: str
+    color: str = "white"
 
 
 # ---- _render_progress_bar (unit) -------------------------------------------
@@ -226,3 +233,33 @@ async def test_header_bar_shows_recording_indicators() -> None:
         rendered = str(indicators.render())
 
     assert rendered == "[REC] [PLAY] [MIC]"
+
+
+@pytest.mark.asyncio
+async def test_header_bar_shows_notification_sound_level() -> None:
+    """Header icons land in the top bar's indicators, not in the footer."""
+    from textual.app import App
+    from textual.widgets import Label
+
+    from ubo_tui.widgets.status_bar import HeaderBar
+
+    class _App(App[None]):
+        def compose(self):  # type: ignore[no-untyped-def]
+            yield HeaderBar(id="header")
+
+        async def on_mount(self) -> None:
+            header = self.query_one("#header", HeaderBar)
+            header.update_data(
+                _StatusBarData(
+                    is_recording_audio=True,
+                    header_icons=_IconsContainer(items=[_Icon(symbol="󰂛")]),
+                ),
+            )
+            self.exit()
+
+    async with _App().run_test() as pilot:
+        await pilot.pause()
+        indicators = pilot.app.query_one("#header-indicators", Label)
+        rendered = str(indicators.render())
+
+    assert rendered == "[MIC] [SILENT]"

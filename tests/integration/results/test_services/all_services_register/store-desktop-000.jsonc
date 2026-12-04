@@ -171,6 +171,7 @@
     "is_playback_mute": false,
     "is_recording": false,
     "is_remote_capture_active": false,
+    "notification_sound_level": "all",
     "output_volumes": [],
     "playback_volume": 0.15,
     "recording": null,
@@ -1165,6 +1166,7 @@
     "status_bar": {
       "_type": "StatusBarData",
       "clock": "00:00",
+      "header_icons": [],
       "icons": [
         {
           "_type": "StatusIconData",

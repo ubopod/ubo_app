@@ -15,6 +15,8 @@ from ubo_app.utils.persistent_store import read_from_persistent_store
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from ubo_app.store.services.notifications import Importance
+
 
 class AudioDevice(StrEnum):
     """Audio device enum."""
@@ -45,6 +47,34 @@ class AudioOutput(StrEnum):
             AudioOutput.LINEOUT: 'Lineout',
             AudioOutput.HDMI_1: 'HDMI 1',
             AudioOutput.HDMI_2: 'HDMI 2',
+        }[self]
+
+
+class NotificationSoundLevel(StrEnum):
+    """Which chimes may play; the device's "do not disturb" setting."""
+
+    ALL = 'all'
+    IMPORTANT = 'important'
+    SILENT = 'silent'
+
+    def get_label(self) -> str:
+        """Return the user-facing label for this level."""
+        return {
+            NotificationSoundLevel.ALL: 'All',
+            NotificationSoundLevel.IMPORTANT: 'Important only',
+            NotificationSoundLevel.SILENT: 'Silent',
+        }[self]
+
+    def get_status_icon(self) -> str | None:
+        """Return the top status bar glyph, or ``None`` for the default level.
+
+        A bell, quieted (bell-sleep) or crossed out (bell-off). Not a speaker:
+        media, speech and the volume chime still play at every level.
+        """
+        return {
+            NotificationSoundLevel.ALL: None,
+            NotificationSoundLevel.IMPORTANT: '󰂠',
+            NotificationSoundLevel.SILENT: '󰂛',
         }[self]
 
 
@@ -135,6 +165,12 @@ class AudioSetLineoutAutoSwitchAction(AudioAction):
     is_enabled: bool
 
 
+class AudioSetNotificationSoundLevelAction(AudioAction):
+    """Set which chimes may play."""
+
+    level: NotificationSoundLevel
+
+
 class AudioReportLineoutJackAction(AudioAction):
     """Report the lineout jack insert-detect line (GPIO6) changing state.
 
@@ -146,9 +182,15 @@ class AudioReportLineoutJackAction(AudioAction):
 
 
 class AudioPlayChimeAction(AudioAction):
-    """Play chime action."""
+    """Play chime action.
+
+    ``importance`` subjects the chime to the notification sound level.
+    ``None`` marks a chime that confirms something the user just did (startup,
+    power off, wake word): those always play.
+    """
 
     name: str
+    importance: Importance | None = None
 
 
 class AudioPlayAudioSampleAction(AudioAction):
@@ -346,6 +388,14 @@ class AudioState(Immutable):
         default=read_from_persistent_store(
             'audio_state:is_lineout_auto_switch_enabled',
             default=True,
+        ),
+    )
+
+    notification_sound_level: NotificationSoundLevel = field(
+        default=read_from_persistent_store(
+            'audio_state:notification_sound_level',
+            default=NotificationSoundLevel.ALL,
+            mapper=NotificationSoundLevel,
         ),
     )
 

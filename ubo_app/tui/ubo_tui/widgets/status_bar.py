@@ -46,6 +46,9 @@ STATUS_ICON_FALLBACK: dict[str, str] = {
     "󰋼": "!",  # Info/notification
     "": "!",  # Warning
     "󰍜": "=",  # Menu
+    # Notification sound level (header icons, shown beside [REC]/[MIC])
+    "󰂠": "[QUIET]",  # Important only
+    "󰂛": "[SILENT]",  # Silent
 }
 
 
@@ -158,6 +161,11 @@ class HeaderBar(Static):
                 indicators.append("[PLAY]")
             if getattr(data, "is_recording_audio", False):
                 indicators.append("[MIC]")
+            header_icons = getattr(data, "header_icons", None)
+            indicators.extend(
+                convert_status_icon(getattr(icon, "symbol", ""))
+                for icon in getattr(header_icons, "items", None) or []
+            )
 
             try:
                 ind_label = self.query_one("#header-indicators", Label)
