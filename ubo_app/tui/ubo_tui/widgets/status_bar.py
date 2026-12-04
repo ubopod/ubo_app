@@ -139,7 +139,13 @@ class HeaderBar(Static):
         """Create header content."""
         with Horizontal(classes="header-content"):
             yield Label("Ubo", classes="title", id="header-title")
-            yield Label("", classes="indicators", id="header-indicators")
+            # Plain text: "[REC]", "[MIC]" etc. would be eaten as markup.
+            yield Label(
+                "",
+                classes="indicators",
+                id="header-indicators",
+                markup=False,
+            )
 
     def update_data(self, data: Any) -> None:
         """Update header with new status bar data."""

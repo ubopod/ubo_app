@@ -192,3 +192,37 @@ async def test_footer_bar_clears_progress_when_no_notifications() -> None:
         rendered = str(progress_label.render())
 
     assert rendered == ""
+
+
+# ---- HeaderBar integration -------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_header_bar_shows_recording_indicators() -> None:
+    """The bracketed indicators render as text, not as Rich markup."""
+    from textual.app import App
+    from textual.widgets import Label
+
+    from ubo_tui.widgets.status_bar import HeaderBar
+
+    class _App(App[None]):
+        def compose(self):  # type: ignore[no-untyped-def]
+            yield HeaderBar(id="header")
+
+        async def on_mount(self) -> None:
+            header = self.query_one("#header", HeaderBar)
+            header.update_data(
+                _StatusBarData(
+                    is_recording=True,
+                    is_replaying=True,
+                    is_recording_audio=True,
+                ),
+            )
+            self.exit()
+
+    async with _App().run_test() as pilot:
+        await pilot.pause()
+        indicators = pilot.app.query_one("#header-indicators", Label)
+        rendered = str(indicators.render())
+
+    assert rendered == "[REC] [PLAY] [MIC]"
