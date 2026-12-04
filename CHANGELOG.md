@@ -6,6 +6,26 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- feat(rgb-ring): Settings → Hardware → LED Ring sets the ring's brightness:
+  Default (full brightness, as before), Auto or Manual. Auto follows the on-board
+  light sensor on a log scale, down to the dimmest step the ring can show
+  (1/255) in a dark room so a sleeper isn't disturbed, and caps the ring at 30%
+  from midnight to 07:00. The ring sits next to the sensor, so Auto only trusts
+  a reading taken after the ring has been dark for 2 s, and keeps the last one
+  while the ring is lit; otherwise a lit ring would raise the reading and
+  brighten itself in a loop. The LED daemon streams the ring's lit/dark changes
+  to the core over a new `led watch` command, so this is event-driven, with no
+  polling. With no working sensor the time alone decides. Adjust brightness
+  opens a page where Up/Down step the level by 10% with a live preview on the
+  ring, and switches to Manual. Levels are perceived brightness: a gamma 2.2
+  curve maps them to the LEDs' linear duty cycle, so 10% is dim instead of
+  looking like a third. The mode and level persist. The LED daemon rounds
+  instead of truncating, keeps a lit channel at 1 or above so dim colors don't
+  vanish, and applies a lone brightness change without stopping the running
+  animation. The new `RgbRingChangeManualBrightnessAction`,
+  `RgbRingSetAmbientLuxAction`, `RgbRingSetBrightnessModeAction` and
+  `RgbRingSetIsLitAction` renumber the Action oneof after them, so clients must
+  be rebuilt with this release
 - fix(gui): the generic `status` page no longer draws a multi-line text over
   its icon. The icon and text are centered as a group, and a text too long for
   the screen steps its font down until it fits

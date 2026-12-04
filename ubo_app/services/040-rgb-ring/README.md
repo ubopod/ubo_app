@@ -19,8 +19,11 @@ for the store/action/event model.
 | Path            | Purpose                                                                          |
 | --------------- | ------------------------------------------------------------------------------- |
 | `ubo_handle.py` | Registration (`service_id='rgb_ring'`); registers the reducer, calls `init_service()`. |
-| `setup.py`      | Runtime: EEPROM gate, `RgbRingCommandEvent` subscription → `send_command`, boot pulse. |
-| `reducer.py`    | Pure reducer: maps command actions → `RgbRingCommandEvent`; tracks `is_busy`.    |
+| `setup.py`      | Runtime: EEPROM gate, `RgbRingCommandEvent` subscription → `send_command`, brightness autorun, persistence, boot pulse. |
+| `reducer.py`    | Pure reducer: maps command actions → `RgbRingCommandEvent`; tracks `is_busy`, the brightness mode and the manual level. |
+| `brightness.py` | Pure `effective_brightness()` returns a *perceived* level: Default → 1.0, Manual → the user's level, Auto → room lux (log scale, 2% when dark) capped at 30% from midnight to 07:00. `to_pwm()` maps it to the LEDs' duty cycle with gamma 2.2, floored at 1/255, the dimmest step the 8-bit channels show. |
+| `menu.py`       | Settings → Hardware → LED Ring: mode selection menu and the Up/Down adjust page. |
+| `ambient.py`    | Mirrors the daemon's lit/dark stream into `is_lit` and trusts a light reading only after 2 s of darkness. |
 
 Store types: [`ubo_app/store/services/rgb_ring.py`](../../store/services/rgb_ring.py) — this module
 holds the whole action vocabulary (each action's `as_command()` builds the daemon command line).
@@ -32,6 +35,10 @@ Slice: `state.rgb_ring` — [`RgbRingState`](../../store/services/rgb_ring.py):
 | Field     | Type   | Meaning                                             |
 | --------- | ------ | -------------------------------------------------- |
 | `is_busy` | `bool` | Whether the ring is mid-animation (set via `RgbRingSetIsBusyAction`). |
+| `brightness_mode` | `RgbRingBrightnessMode` | `default`, `auto` or `manual`. Persisted as `rgb_ring:brightness_mode`. |
+| `manual_brightness` | `float` | The Manual level, 0.1–1.0 in 0.1 steps. Persisted as `rgb_ring:manual_brightness`. |
+| `ambient_lux` | `float \| None` | The last light reading taken while the ring was dark; Auto uses it. `None` until one arrives or with no working sensor. Not persisted. |
+| `is_lit` | `bool \| None` | Whether any pixel is lit, as the LED daemon streams it. `None` until the stream reports, or while it is down. Not persisted. |
 
 ## Actions & Events
 
@@ -42,6 +49,10 @@ and implements `as_command()`:
 | Action                          | Reducer result                                                      |
 | ------------------------------- | ------------------------------------------------------------------- |
 | `RgbRingSetIsBusyAction`        | Updates `is_busy` (no event).                                       |
+| `RgbRingSetBrightnessModeAction` | Sets `brightness_mode` (no event).                                 |
+| `RgbRingSetAmbientLuxAction` | Sets `ambient_lux` (no event).                                         |
+| `RgbRingSetIsLitAction` | Sets `is_lit` (no event).                                                   |
+| `RgbRingChangeManualBrightnessAction` | Steps `manual_brightness` by `amount`, clamped to 0.1–1.0, and sets the mode to Manual (no event). |
 | `RgbRingCommandAction` (any subclass) | Builds `action.as_command()`; if non-empty → `RgbRingCommandEvent(command=<split words>)`. |
 
 Command action families (see `store/services/rgb_ring.py`): `RgbRingSetEnabledAction`,
@@ -74,13 +85,35 @@ store.dispatch(RgbRingPulseAction(repetitions=2, wait=180))
 - **Event subscription:** `RgbRingCommandEvent → handle_rgb_ring_command`, which is the only place
   the LED daemon is invoked.
 - **Boot feedback:** dispatches a two-repetition pulse so the ring signals a successful start.
-- No `Subscriptions` list is returned (`init_service()` returns `None`); the subscription lives for
-  the process lifetime and is skipped entirely on non-NeoPixel hardware.
+- **Brightness:** an autorun whose selector is `to_pwm(effective_brightness(...))` itself dispatches
+  `RgbRingSetBrightnessAction` only when the level changes; its first run re-applies the persisted
+  level at boot, since the daemon forgets it. Time comes from `state.localization.clock`.
+- **Ambient light:** the ring sits next to the light sensor, so trusting every reading would loop:
+  a lit ring raises the reading, which brightens the ring. `ambient.py` is event-driven, with no
+  polling. It holds one `led watch` stream open and mirrors each `lit`/`dark` line into `is_lit`,
+  reconnecting after 5 s if the system manager restarts (with `is_lit = None` meanwhile).
+  Going dark starts a single 2 s timer and going lit cancels it. Once it fires, the current
+  reading and every new one the sensors service publishes are copied into `ambient_lux`, until
+  the ring lights again. The sensor is read once a second and integrates ~50 ms, so a reading
+  accepted after 2 s of darkness can't include the ring's light. While the ring is lit, the last
+  trusted reading is kept. The reading comes only from a built-in, `ACTIVE` sensor device
+  with an `illuminance` entity, because the legacy `state.sensors.light` slot reports 0.0 when the
+  sensor is absent, which would read as a dark room.
+- Returns its subscriptions (event handler, autoruns, path matcher) so a service restart tears them
+  down; on non-NeoPixel hardware it returns `[]` and registers nothing.
 
 ## User Interface
 
-Headless — no settings entry, menu, or status icon. The ring is a physical output driven purely by
-actions from other services.
+Settings → Hardware → LED Ring (priority 30):
+
+- **Brightness: <mode>** → a selection menu of Default / Auto / Manual.
+- **Adjust brightness** → a generic `status` render page (`stream_id='rgb_ring:brightness'`). Up/Down
+  on a render view arrive as `ApplicationScrollEvent`; while this page is on top they step the
+  manual level by 10%, which switches to Manual. The page text updates and the whole ring lights
+  white at the new level as a preview; closing the page restores the effective level and blanks
+  the ring.
+
+The ring is otherwise a physical output driven by actions from other services.
 
 ## System / Hardware Integration
 
@@ -89,6 +122,15 @@ actions from other services.
 - **Privileged LED daemon:** all ring effects run root-side via `send_command('led', …)`; the
   service never touches GPIO/SPI directly. The command grammar is exactly the string produced by each
   action's `as_command()`.
+- **Brightness in the daemon** (`system/system_manager/led.py`): a lone `set_brightness <v>` command
+  is applied without stopping the running animation; the next animation picks it up.
+  Every `show()` checks whether any pixel is lit; when that flips, `led watch` streams `lit` or
+  `dark` to its clients, starting with the current state. A flip counter means a watcher that
+  wakes late still reports a flash that came and went (as `lit`, `dark`).
+  `adjust_brightness` rounds each channel and keeps a lit one at 1 or above, so at the lowest
+  levels a dim channel doesn't drop to 0 (orange turning red, a pixel going dark). Every other
+  command still stops the running one first. Static states (`set_all`, `progress_wheel`) are not
+  re-rendered when the level changes.
 
 ## Cross-Service Interactions
 
@@ -112,6 +154,7 @@ Related tests:
 | Test                                          | Tier        | What it covers                                                     |
 | --------------------------------------------- | ----------- | ---------------------------------------------------------------- |
 | `tests/integration/test_services.py`          | Integration | Asserts the `rgb_ring` service registers and the store snapshot matches. |
+| `tests/store/test_rgb_ring_brightness.py`     | Unit        | Brightness modes, the Auto curve and night window, and the mode/manual-level reducer cases. |
 | `tests/store/test_speech_recognition_commands.py` | Unit    | Indirectly: asserts `rgb:red` resolves to `RgbRingSetAllAction(color=red)`. |
 | `tests/store/test_assistant_listening_metadata.py` | Unit   | Indirectly: asserts the assistant emits `RgbRingBlinkAction` during listening. |
 

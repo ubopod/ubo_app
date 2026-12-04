@@ -1243,7 +1243,11 @@
   },
   "rgb_ring": {
     "_type": "RgbRingState",
-    "is_busy": false
+    "ambient_lux": null,
+    "brightness_mode": "default",
+    "is_busy": false,
+    "is_lit": null,
+    "manual_brightness": 1.0
   },
   "rpi_connect": {
     "_type": "RPiConnectState",
