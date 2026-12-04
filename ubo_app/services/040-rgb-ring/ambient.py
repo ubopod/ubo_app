@@ -69,6 +69,7 @@ def _trust_reading(readings: tuple[float | None, float | None]) -> None:
 
 async def _watch_ring(end_event: asyncio.Event) -> None:
     """Mirror the daemon's lit/dark stream into ``state.rgb_ring.is_lit``."""
+    is_known = False
     while not end_event.is_set():
         try:
             stream = await send_command('led', 'watch', has_output_stream=True)
@@ -77,11 +78,14 @@ async def _watch_ring(end_event: asyncio.Event) -> None:
                     if end_event.is_set():
                         return
                     store.dispatch(RgbRingSetIsLitAction(is_lit=line == 'lit'))
+                    is_known = True
         except Exception:
             logger.exception('RGB Ring: lit/dark stream failed')
-        # Until the stream is back the ring's state is unknown, so no reading
-        # is trusted.
-        store.dispatch(RgbRingSetIsLitAction(is_lit=None))
+        if is_known:
+            # Until the stream is back the ring's state is unknown, so no
+            # reading is trusted.
+            store.dispatch(RgbRingSetIsLitAction(is_lit=None))
+            is_known = False
         await asyncio.sleep(RECONNECT_SECONDS)
 
 

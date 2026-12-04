@@ -1023,6 +1023,18 @@
         "label": "MQTT",
         "priority": -1
       },
+      "rgb_ring:": {
+        "_type": "RegisteredAppEntry",
+        "action_id": null,
+        "app_category": null,
+        "background_color": null,
+        "category": "Hardware",
+        "color": null,
+        "icon": "󰛨",
+        "key": "rgb_ring:",
+        "label": "LED Ring",
+        "priority": 30
+      },
       "rpi_connect:": {
         "_type": "RegisteredAppEntry",
         "action_id": "rpi-connect:open_menu",
@@ -1152,6 +1164,7 @@
       "localization:unit_system": 2,
       "mcp:tools": 15,
       "mqtt:": -1,
+      "rgb_ring:": 30,
       "rpi_connect:": null,
       "sensors:": 1,
       "speech_recognition:": 60,
