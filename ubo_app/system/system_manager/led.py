@@ -15,7 +15,7 @@ from fake import Fake
 from ubo_app.logger import get_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from adafruit_blinka.microcontroller.generic_micropython import Pin
 
@@ -125,7 +125,12 @@ class LEDManager:
             self._lit_version += 1
             self._lit_changed.notify_all()
 
-    def watch_lit(self: LEDManager) -> Iterator[str]:
+    def watch_lit(
+        self: LEDManager,
+        *,
+        is_closed: Callable[[], bool] | None = None,
+        poll_interval: float = 5.0,
+    ) -> Iterator[str]:
         """Yield 'lit' or 'dark' now, then on every change, until the client leaves.
 
         A flash that came and went before this watcher woke up is still
@@ -136,9 +141,14 @@ class LEDManager:
         yield 'lit' if is_lit else 'dark'
         while True:
             with self._lit_changed:
-                self._lit_changed.wait_for(
+                changed = self._lit_changed.wait_for(
                     lambda seen=version: self._lit_version != seen,
+                    timeout=poll_interval if is_closed is not None else None,
                 )
+                if not changed:
+                    if is_closed is not None and is_closed():
+                        return
+                    continue
                 was_lit = is_lit
                 is_lit, version = self.is_lit, self._lit_version
             if is_lit == was_lit:

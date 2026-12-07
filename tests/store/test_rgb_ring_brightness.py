@@ -340,3 +340,59 @@ async def test_watch_ring_ignores_unexpected_lines_resyncs_on_reconnect_and_canc
     is_lit_values = [action.is_lit for action in dispatched]  # type: ignore[attr-defined]
     assert is_lit_values == [False, None, True]
     assert len(reconnects) == 1
+
+
+def test_watch_lit_exits_when_peer_socket_closes_while_dark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A disconnected ``led watch`` client must not leak a thread while dark."""
+    import importlib.util
+    import select
+    import socket
+    import sys
+    import threading
+    from unittest.mock import MagicMock
+
+    led_path = Path(__file__).parents[2] / 'ubo_app/system/system_manager/led.py'
+    monkeypatch.setitem(sys.modules, 'board', MagicMock())
+    monkeypatch.setitem(sys.modules, 'neopixel', MagicMock())
+    original_read_text = Path.read_text
+    monkeypatch.setattr(
+        Path,
+        'read_text',
+        lambda self, *args, **kwargs: 'Raspberry Pi 4'
+        if str(self) == '/proc/device-tree/model'
+        else original_read_text(self, *args, **kwargs),
+    )
+    spec = importlib.util.spec_from_file_location('led_watch_under_test', led_path)
+    assert spec is not None
+    assert spec.loader is not None
+    led_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(led_module)
+
+    manager = led_module.LEDManager.__new__(led_module.LEDManager)
+    manager.is_lit = False
+    manager._lit_version = 0  # noqa: SLF001
+    manager._lit_changed = threading.Condition()  # noqa: SLF001
+
+    server_sock, client_sock = socket.socketpair()
+
+    def _peer_closed() -> bool:
+        readable, _, _ = select.select([server_sock], [], [], 0)
+        return bool(readable) and server_sock.recv(1, socket.MSG_PEEK) == b''
+
+    received: list[str] = []
+
+    def _consume() -> None:
+        received.extend(
+            manager.watch_lit(is_closed=_peer_closed, poll_interval=0.02),
+        )
+
+    watcher = threading.Thread(target=_consume, daemon=True)
+    watcher.start()
+    client_sock.close()
+    watcher.join(timeout=2)
+    server_sock.close()
+
+    assert not watcher.is_alive()
+    assert received == ['dark']

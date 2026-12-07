@@ -7,6 +7,7 @@ import grp
 import logging
 import os
 import pwd
+import select
 import socket
 import stat
 import subprocess
@@ -57,6 +58,46 @@ def serialize_response(response: str | bytes | None) -> bytes:
     return b'\0'
 
 
+def _is_peer_closed(connection: socket.socket) -> bool:
+    """Return True if the peer has closed its end of the socket."""
+    try:
+        readable, _, _ = select.select([connection], [], [], 0)
+        if not readable:
+            return False
+        return connection.recv(1, socket.MSG_PEEK) == b''
+    except OSError:
+        return True
+
+
+def _stream_response(
+    response: Iterator[str | bytes | None],
+    connection: socket.socket,
+    command: str,
+) -> None:
+    disconnected = False
+    try:
+        for line in response:
+            logger.debug(
+                'Sending line to client',
+                extra={'line': line, 'command': command},
+            )
+            connection.sendall(serialize_response(line))
+    except (BrokenPipeError, ConnectionResetError):
+        disconnected = True
+        logger.debug(
+            'Client disconnected during stream',
+            extra={'command': command},
+        )
+    finally:
+        if not disconnected:
+            logger.debug(
+                'Sending end of stream to client',
+                extra={'command': command},
+            )
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                connection.sendall(b'\0\0')
+
+
 def handle_command(command: str, connection: socket.socket) -> None:
     try:
         header, *arguments = command.split()
@@ -65,7 +106,9 @@ def handle_command(command: str, connection: socket.socket) -> None:
         else:
             handlers = {
                 # `led watch` streams the ring's lit/dark changes.
-                'led': lambda _: led_manager.watch_lit(),
+                'led': lambda _: led_manager.watch_lit(
+                    is_closed=lambda: _is_peer_closed(connection),
+                ),
                 'docker': docker_handler,
                 'service': service_handler,
                 'users': users_handler,
@@ -80,24 +123,7 @@ def handle_command(command: str, connection: socket.socket) -> None:
             if header in handlers:
                 response = handlers[header](*arguments)
                 if isinstance(response, Iterator):
-                    try:
-                        for line in response:
-                            logger.debug(
-                                'Sending line to client',
-                                extra={
-                                    'line': line,
-                                    'command': command,
-                                },
-                            )
-                            connection.sendall(serialize_response(line))
-                    finally:
-                        logger.debug(
-                            'Sending end of stream to client',
-                            extra={
-                                'command': command,
-                            },
-                        )
-                        connection.sendall(b'\0\0')
+                    _stream_response(response, connection, command)
                 else:
                     logger.debug(
                         'Sending response to client',
@@ -107,6 +133,11 @@ def handle_command(command: str, connection: socket.socket) -> None:
                         },
                     )
                     connection.sendall(serialize_response(response))
+    except (BrokenPipeError, ConnectionResetError):
+        logger.debug(
+            'Client disconnected while handling command',
+            extra={'command': command},
+        )
     except Exception as exception:
         logger.exception(
             'Failed to handle command',
@@ -115,6 +146,9 @@ def handle_command(command: str, connection: socket.socket) -> None:
                 'command': command,
             },
         )
+    finally:
+        with contextlib.suppress(OSError):
+            connection.close()
 
 
 def setup_hostname() -> None:
