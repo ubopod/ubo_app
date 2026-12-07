@@ -288,3 +288,55 @@ async def test_mock_environment_send_command_stream_is_awaitable_none() -> None:
     )
     assert await _mock_send_command('other', has_output=True) == 'done'
     assert await _mock_send_command('other') == 0
+
+
+async def test_watch_ring_ignores_unexpected_lines_resyncs_on_reconnect_and_cancels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_watch_ring`` validates lines, triggers reconnect, and cancels cleanly."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    (ambient,) = load_service_modules(SERVICE_PATH, 'ambient')
+    dispatched: list[object] = []
+    reconnects: list[None] = []
+    fake_store = MagicMock()
+    fake_store.dispatch.side_effect = dispatched.append
+    monkeypatch.setattr(ambient, 'store', fake_store)
+    monkeypatch.setattr(ambient, 'RECONNECT_SECONDS', 0.01)
+
+    second_connected = asyncio.Event()
+    attempt = 0
+
+    async def fake_send_command(*_args: object, **_kwargs: object) -> object:
+        nonlocal attempt
+        attempt += 1
+        current = attempt
+
+        async def _stream() -> object:
+            if current == 1:
+                yield 'bogus'
+                yield 'dark'
+                return  # simulate daemon restart
+            yield 'lit'
+            second_connected.set()
+            await asyncio.Event().wait()
+
+        return _stream()
+
+    monkeypatch.setattr(ambient, 'send_command', fake_send_command)
+    end_event = asyncio.Event()
+    task = asyncio.create_task(
+        ambient._watch_ring(  # noqa: SLF001
+            end_event,
+            on_reconnect=lambda: reconnects.append(None),
+        ),
+    )
+
+    await asyncio.wait_for(second_connected.wait(), timeout=2)
+    task.cancel()
+    await asyncio.wait_for(task, timeout=2)
+
+    is_lit_values = [action.is_lit for action in dispatched]  # type: ignore[attr-defined]
+    assert is_lit_values == [False, None, True]
+    assert len(reconnects) == 1

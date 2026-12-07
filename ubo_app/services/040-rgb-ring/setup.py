@@ -55,11 +55,11 @@ def init_service() -> Subscriptions:
     def _apply_brightness(brightness: float) -> None:
         store.dispatch(RgbRingSetBrightnessAction(brightness=brightness))
 
-    register_persistent_store(
+    unsubscribe_brightness_mode = register_persistent_store(
         'rgb_ring:brightness_mode',
         lambda state: state.rgb_ring.brightness_mode,
     )
-    register_persistent_store(
+    unsubscribe_manual_brightness = register_persistent_store(
         'rgb_ring:manual_brightness',
         lambda state: state.rgb_ring.manual_brightness,
     )
@@ -70,13 +70,19 @@ def init_service() -> Subscriptions:
 
     menu_subscriptions = register_menu(_current_brightness)
 
-    ambient_light_subscriptions = register_ambient_light()
+    ambient_light_subscriptions = register_ambient_light(
+        on_reconnect=lambda: store.dispatch(
+            RgbRingSetBrightnessAction(brightness=_current_brightness()),
+        ),
+    )
 
     store.dispatch(RgbRingPulseAction(repetitions=2, wait=180))
 
     return [
         unsubscribe_commands,
         _apply_brightness.unsubscribe,
+        unsubscribe_brightness_mode,
+        unsubscribe_manual_brightness,
         *menu_subscriptions,
         *ambient_light_subscriptions,
     ]

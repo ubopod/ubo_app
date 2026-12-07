@@ -67,29 +67,94 @@ def _trust_reading(readings: tuple[float | None, float | None]) -> None:
         store.dispatch(RgbRingSetAmbientLuxAction(lux=lux))
 
 
-async def _watch_ring(end_event: asyncio.Event) -> None:
-    """Mirror the daemon's lit/dark stream into ``state.rgb_ring.is_lit``."""
+async def _consume_lit_stream(
+    end_event: asyncio.Event,
+    *,
+    had_connection: bool,
+    on_reconnect: Callable[[], None] | None,
+) -> bool:
+    """Read one ``led watch`` stream; return whether any valid state arrived."""
+    stream = await send_command('led', 'watch', has_output_stream=True)
+    if stream is None:
+        return False
     is_known = False
+    async for line in stream:
+        if end_event.is_set():
+            return is_known
+        if line not in ('lit', 'dark'):
+            logger.warning(
+                'RGB Ring: unexpected lit/dark stream value',
+                extra={'line': line},
+            )
+            continue
+        if not is_known and had_connection and on_reconnect is not None:
+            on_reconnect()
+        store.dispatch(RgbRingSetIsLitAction(is_lit=line == 'lit'))
+        is_known = True
+    return is_known
+
+
+async def _watch_ring(
+    end_event: asyncio.Event,
+    *,
+    on_reconnect: Callable[[], None] | None = None,
+) -> None:
+    """Mirror the daemon's lit/dark stream into ``state.rgb_ring.is_lit``."""
+    had_connection = False
     while not end_event.is_set():
+        is_known = False
         try:
-            stream = await send_command('led', 'watch', has_output_stream=True)
-            if stream is not None:
-                async for line in stream:
-                    if end_event.is_set():
-                        return
-                    store.dispatch(RgbRingSetIsLitAction(is_lit=line == 'lit'))
-                    is_known = True
+            is_known = await _consume_lit_stream(
+                end_event,
+                had_connection=had_connection,
+                on_reconnect=on_reconnect,
+            )
+            had_connection = had_connection or is_known
+        except asyncio.CancelledError:
+            return
         except Exception:
             logger.exception('RGB Ring: lit/dark stream failed')
+        if end_event.is_set():
+            return
         if is_known:
             # Until the stream is back the ring's state is unknown, so no
             # reading is trusted.
             store.dispatch(RgbRingSetIsLitAction(is_lit=None))
-            is_known = False
-        await asyncio.sleep(RECONNECT_SECONDS)
+        try:
+            await asyncio.sleep(RECONNECT_SECONDS)
+        except asyncio.CancelledError:
+            return
 
 
-def register_ambient_light() -> list[Callable[[], None]]:
+def _start_watch_task(
+    *,
+    on_reconnect: Callable[[], None] | None,
+) -> Callable[[], None]:
+    """Launch ``_watch_ring`` and return a teardown callable that cancels it."""
+    end_event = asyncio.Event()
+    watch_task: list[asyncio.Task[None]] = []
+
+    def _track(task: asyncio.Task[None]) -> None:
+        watch_task.append(task)
+        if end_event.is_set():
+            task.cancel()
+
+    def _stop() -> None:
+        end_event.set()
+        for task in watch_task:
+            task.get_loop().call_soon_threadsafe(task.cancel)
+
+    create_task(
+        _watch_ring(end_event, on_reconnect=on_reconnect),
+        callback=_track,
+    )
+    return _stop
+
+
+def register_ambient_light(
+    *,
+    on_reconnect: Callable[[], None] | None = None,
+) -> list[Callable[[], None]]:
     """Start trusting readings taken in the dark; return the teardown callables."""
     is_settled = threading.Event()
     lock = threading.Lock()
@@ -133,14 +198,14 @@ def register_ambient_light() -> list[Callable[[], None]]:
             _trust_reading()
 
     def _stop_timer() -> None:
+        nonlocal generation
         with lock:
+            generation += 1
             _cancel_timer()
-
-    end_event = asyncio.Event()
-    create_task(_watch_ring(end_event))
+            is_settled.clear()
 
     return [
-        end_event.set,
+        _start_watch_task(on_reconnect=on_reconnect),
         _stop_timer,
         _on_lit_change.unsubscribe,
         _on_reading.unsubscribe,
