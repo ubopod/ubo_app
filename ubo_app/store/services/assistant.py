@@ -117,13 +117,25 @@ class CustomLLMModel(Immutable):
 
 def _load_custom_llm_models(value: str) -> tuple[CustomLLMModel, ...]:
     """Load the user's custom LLM model names from persistent storage."""
+    try:
+        entries = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return ()
+    if not isinstance(entries, list):
+        return ()
     models: list[CustomLLMModel] = []
-    for entry in json.loads(value):
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_llm_name = entry.get('llm_name')
+        raw_model = entry.get('model')
+        if not isinstance(raw_llm_name, str) or not isinstance(raw_model, str):
+            continue
         try:
-            llm_name = AssistantLLMName(entry['llm_name'])
+            llm_name = AssistantLLMName(raw_llm_name)
         except ValueError:
             continue
-        models.append(CustomLLMModel(llm_name=llm_name, model=entry['model']))
+        models.append(CustomLLMModel(llm_name=llm_name, model=raw_model))
     return tuple(models)
 
 

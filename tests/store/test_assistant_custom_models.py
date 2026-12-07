@@ -193,6 +193,26 @@ def test_saved_custom_models_load_and_unknown_providers_are_skipped() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    'raw',
+    [
+        'not-json',
+        '{}',
+        'null',
+        '123',
+        (
+            '[1, "bad", {"llm_name": "openai"}, {"model": "x"},'
+            ' {"llm_name": 1, "model": "x"}]'
+        ),
+    ],
+)
+def test_corrupt_saved_custom_models_fall_back_safely(raw: str) -> None:
+    """Malformed persisted JSON or entry shapes must not crash store startup."""
+    from ubo_app.store.services.assistant import _load_custom_llm_models
+
+    assert _load_custom_llm_models(raw) == ()
+
+
 @pytest.mark.parametrize('custom_models', [None, (), ('a', 'b')])
 def test_custom_models_survive_the_wire(
     custom_models: tuple[str, ...] | None,
