@@ -213,3 +213,65 @@ def test_set_is_lit_updates_state(*, is_lit: bool | None) -> None:
     )
 
     assert state.is_lit is is_lit
+
+
+def test_led_pulse_remains_visible_at_dark_room_min_pwm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At dark-room ``MIN_PWM``, ``pulse`` must still light up."""
+    import importlib.util
+    import sys
+    import threading
+    import time
+    from unittest.mock import MagicMock
+
+    led_path = Path(__file__).parents[2] / 'ubo_app/system/system_manager/led.py'
+    monkeypatch.setitem(sys.modules, 'board', MagicMock())
+    monkeypatch.setitem(sys.modules, 'neopixel', MagicMock())
+    original_read_text = Path.read_text
+    monkeypatch.setattr(
+        Path,
+        'read_text',
+        lambda self, *args, **kwargs: 'Raspberry Pi 4'
+        if str(self) == '/proc/device-tree/model'
+        else original_read_text(self, *args, **kwargs),
+    )
+
+    spec = importlib.util.spec_from_file_location('led_under_test', led_path)
+    assert spec is not None
+    assert spec.loader is not None
+    led_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(led_module)
+
+    ns = _load()
+    frames: list[tuple[int, int, int]] = []
+
+    class _RecordingPixels:
+        def __init__(self) -> None:
+            self.current: tuple[int, int, int] = (0, 0, 0)
+
+        def fill(self, color: tuple[float, float, float]) -> None:
+            # Hardware pixel buffers truncate floats via int().
+            self.current = (int(color[0]), int(color[1]), int(color[2]))
+
+        def show(self) -> None:
+            frames.append(self.current)
+
+        def __iter__(self) -> object:
+            return iter([self.current])
+
+    manager = led_module.LEDManager.__new__(led_module.LEDManager)
+    manager.led_ring_present = True
+    manager._stop = False  # noqa: SLF001
+    manager.brightness = ns.to_pwm(0.0)
+    manager.is_lit = False
+    manager._lit_version = 0  # noqa: SLF001
+    manager._lit_changed = threading.Condition()  # noqa: SLF001
+    manager.pixels = _RecordingPixels()
+    monkeypatch.setattr(time, 'sleep', lambda _: None)
+
+    manager.pulse((255, 255, 255), wait=1, repetitions=1)
+
+    assert (1, 1, 1) in frames
+    assert frames[0] == (0, 0, 0)
+    assert frames[-1] == (0, 0, 0)

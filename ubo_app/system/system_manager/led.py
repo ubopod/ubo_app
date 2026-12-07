@@ -302,12 +302,14 @@ class LEDManager:
         color = self.adjust_brightness(color)
         counter = 0
         while True:
-            for i in range(dim_steps):
+            for i in range(dim_steps + 1):
                 if self._stop is True:
                     self.blank()
                     return
                 m = i / dim_steps
-                self.pixels.fill((color[0] * m, color[1] * m, color[2] * m))
+                self.pixels.fill(
+                    (round(color[0] * m), round(color[1] * m), round(color[2] * m)),
+                )
                 self._show()
                 time.sleep(wait / 10000)
             for i in range(1, dim_steps):
@@ -315,7 +317,9 @@ class LEDManager:
                     self.blank()
                     return
                 j = (dim_steps - i) / dim_steps
-                self.pixels.fill((color[0] * j, color[1] * j, color[2] * j))
+                self.pixels.fill(
+                    (round(color[0] * j), round(color[1] * j), round(color[2] * j)),
+                )
                 self._show()
                 time.sleep(wait / 10000)
             counter += 1
