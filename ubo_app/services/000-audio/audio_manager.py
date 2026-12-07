@@ -50,6 +50,9 @@ INPUT_PERIOD_SIZE = int(INPUT_FRAME_RATE / 1000) * 50  # 50ms
 # so this is how long the reader may fall behind before audio is lost. The
 # pyalsaaudio default of 4 (200 ms) overran under ordinary load.
 INPUT_PERIODS = 20
+# Cap buffered capture chunks (~3.2 s at 50 ms periods) so a stalled consumer
+# cannot grow the queue without bound.
+CAPTURE_QUEUE_MAX_CHUNKS = 64
 # How long a sequence whose first chunk to arrive isn't chunk 0 waits for the
 # earlier ones. Each chunk is handled on its own thread, so they can overtake each
 # other. On a Pi 4, chunk 0 was up to 161 ms behind when sent last on purpose, and
@@ -689,21 +692,39 @@ class AudioManager:
         # Typed as BaseException, not alsaaudio.ALSAAudioError: depending on the
         # stub pyright resolves (CI has no local one), ALSAAudioError may not be
         # typed as an exception class, and narrowing on it then fails.
-        chunks: asyncio.Queue[tuple[int, bytes] | BaseException] = asyncio.Queue()
+        chunks: asyncio.Queue[tuple[int, bytes] | BaseException | None] = (
+            asyncio.Queue(maxsize=CAPTURE_QUEUE_MAX_CHUNKS)
+        )
+
+        def _enqueue(item: tuple[int, bytes] | BaseException | None) -> None:
+            if chunks.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    chunks.get_nowait()
+            chunks.put_nowait(item)
+
+        def _post(item: tuple[int, bytes] | BaseException | None) -> None:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(_enqueue, item)
 
         def capture() -> None:
-            while not self._capture_stop.is_set():
-                try:
-                    result = input_audio.read()
-                except alsaaudio.ALSAAudioError as exception:
-                    loop.call_soon_threadsafe(chunks.put_nowait, exception)
-                    return
-                loop.call_soon_threadsafe(chunks.put_nowait, result)
+            try:
+                while not self._capture_stop.is_set():
+                    try:
+                        result = input_audio.read()
+                    except Exception as exception:  # noqa: BLE001
+                        _post(exception)
+                        return
+                    _post(result)
+            finally:
+                # Wake ``stream_mic`` if ``_capture_stop`` ended the loop.
+                _post(None)
 
         read_executor.submit(capture)
 
         async def read_audio_chunk() -> tuple[int, bytes, int]:
             result = await chunks.get()
+            if result is None:
+                return 0, b'', INPUT_CHANNELS
             if isinstance(result, BaseException):
                 raise result
             return (*result, INPUT_CHANNELS)
@@ -716,69 +737,74 @@ class AudioManager:
         event_loop = get_event_loop()
         last_read_time = event_loop.time()
 
-        while not self._is_closed:
-            try:
-                length, data, channels = await read_audio_chunk()
-            except alsaaudio.ALSAAudioError:
-                if self._is_closed:
-                    break
-                logger.exception('Audio - Error reading audio capture')
-                read_audio_chunk = await self._initialize_input_reader()
-                continue
-            else:
-                if length < 0:
-                    # pyalsaaudio reports an overrun as -EPIPE and re-prepares
-                    # the stream, discarding everything ALSA had buffered: the
-                    # audio since the last read is gone and the stream splices.
-                    logger.warning(
-                        'Audio - Capture overrun, buffered audio was discarded',
-                        extra={
-                            'error_code': length,
-                            'since_last_read_ms': round(
-                                (event_loop.time() - last_read_time) * 1000,
-                            ),
-                        },
-                    )
-                if length > 0:
-                    last_read_time = event_loop.time()
-                    data_speech_recognition = np.frombuffer(data, dtype=np.int16)
-                    data_speech_recognition = data_speech_recognition.reshape(
-                        -1,
-                        channels,
-                    )
-                    data_speech_recognition = data_speech_recognition.T
-                    data_speech_recognition = (
-                        data_speech_recognition.astype(np.float32) / 32768.0
-                    )
-
-                    data_speech_recognition = (
-                        data_speech_recognition.squeeze()
-                        if channels == 1
-                        else np.mean(data_speech_recognition, axis=0)
-                    )
-
-                    if INPUT_FRAME_RATE != SPEECH_RECOGNITION_FRAME_RATE:
-                        data_speech_recognition = soxr.resample(
-                            data_speech_recognition,
-                            in_rate=INPUT_FRAME_RATE,
-                            out_rate=SPEECH_RECOGNITION_FRAME_RATE,
+        try:
+            while not self._is_closed:
+                try:
+                    length, data, channels = await read_audio_chunk()
+                except alsaaudio.ALSAAudioError:
+                    if self._is_closed:
+                        break
+                    logger.exception('Audio - Error reading audio capture')
+                    read_audio_chunk = await self._initialize_input_reader()
+                    continue
+                else:
+                    if length < 0:
+                        # pyalsaaudio reports an overrun as -EPIPE and re-prepares
+                        # the stream, discarding everything ALSA had buffered: the
+                        # audio since the last read is gone and the stream splices.
+                        logger.warning(
+                            'Audio - Capture overrun, buffered audio was discarded',
+                            extra={
+                                'error_code': length,
+                                'since_last_read_ms': round(
+                                    (event_loop.time() - last_read_time) * 1000,
+                                ),
+                            },
+                        )
+                    if length > 0:
+                        last_read_time = event_loop.time()
+                        data_speech_recognition = np.frombuffer(data, dtype=np.int16)
+                        data_speech_recognition = data_speech_recognition.reshape(
+                            -1,
+                            channels,
+                        )
+                        data_speech_recognition = data_speech_recognition.T
+                        data_speech_recognition = (
+                            data_speech_recognition.astype(np.float32) / 32768.0
                         )
 
-                    data_speech_recognition = (
-                        (data_speech_recognition * 32768.0).astype(np.int16).tobytes()
-                    )
-                    store.dispatch(
-                        AudioReportSampleAction(
-                            timestamp=event_loop.time(),
-                            sample_speech_recognition=data_speech_recognition,
-                            sample=AudioSample(
-                                data=data,
-                                channels=channels,
-                                rate=INPUT_FRAME_RATE,
-                                width=2,
+                        data_speech_recognition = (
+                            data_speech_recognition.squeeze()
+                            if channels == 1
+                            else np.mean(data_speech_recognition, axis=0)
+                        )
+
+                        if INPUT_FRAME_RATE != SPEECH_RECOGNITION_FRAME_RATE:
+                            data_speech_recognition = soxr.resample(
+                                data_speech_recognition,
+                                in_rate=INPUT_FRAME_RATE,
+                                out_rate=SPEECH_RECOGNITION_FRAME_RATE,
+                            )
+
+                        data_speech_recognition = (
+                            (data_speech_recognition * 32768.0)
+                            .astype(np.int16)
+                            .tobytes()
+                        )
+                        store.dispatch(
+                            AudioReportSampleAction(
+                                timestamp=event_loop.time(),
+                                sample_speech_recognition=data_speech_recognition,
+                                sample=AudioSample(
+                                    data=data,
+                                    channels=channels,
+                                    rate=INPUT_FRAME_RATE,
+                                    width=2,
+                                ),
                             ),
-                        ),
-                    )
+                        )
+        finally:
+            self._capture_stop.set()
 
     def set_playback_mute(self, *, mute: bool = False) -> None:
         """Set the playback mute of the audio output.
