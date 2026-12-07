@@ -61,6 +61,16 @@ CANCEL_ACTION_ID = 'assistant:custom-llm-model:cancel'
 _MAX_ERROR_LENGTH = 200
 _PROBE_TEXT = 'Reply with the single word OK.'
 _PROBE_SYSTEM_PROMPT = 'This is a connection test. Reply with the single word OK.'
+# Mirrors `UboSwitchMixin._check_tools_support` in the assistant subprocess:
+# live conversations disable tools for these providers, so probing them with a
+# tool attached would reject models that work fine in live chat.
+_PROVIDERS_WITHOUT_TOOLS = frozenset(
+    {
+        AssistantLLMName.CEREBRAS,
+        AssistantLLMName.OLLAMA,
+        AssistantLLMName.OLLAMA_ONPREM,
+    },
+)
 
 
 def custom_models_of(
@@ -128,9 +138,10 @@ async def probe_llm_model(llm_name: AssistantLLMName, model: str) -> str | None:
                 llm_provider=llm_name,
                 llm_model=model,
                 system_prompt=_PROBE_SYSTEM_PROMPT,
-                # Live conversations always send tools, and some models reject
-                # them (e.g. with reasoning on), so the test sends one too.
-                include_test_tool=True,
+                # Live conversations send tools for tool-capable providers, and
+                # some models reject them (e.g. with reasoning on), so probe
+                # with a tool only when live chat would actually send tools.
+                include_test_tool=llm_name not in _PROVIDERS_WITHOUT_TOOLS,
             ),
         )
         try:

@@ -355,6 +355,29 @@ async def test_probe_times_out_and_stops_the_request(
     assert cancel.session_id == session_id
 
 
+@pytest.mark.asyncio
+async def test_probe_omits_test_tool_for_providers_without_live_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cerebras disables tools in live chat, so its probe must not attach one."""
+    custom_models, fake = _with_fake_store(monkeypatch)
+    task = asyncio.ensure_future(
+        custom_models.probe_llm_model(
+            custom_models.AssistantLLMName.CEREBRAS,
+            'llama-4-scout',
+        ),
+    )
+    await fake.has_dispatched.wait()
+    request = fake.dispatched[0]
+    assert isinstance(request, custom_models.AssistantRunPipelineAction)
+    assert request.include_test_tool is False
+    assert fake.handler is not None
+    fake.handler(
+        _report(custom_models, request.session_id, 'AssistanceTextFrame', text='OK'),
+    )
+    assert await task is None
+
+
 # --- The add flow ------------------------------------------------------------------
 
 
