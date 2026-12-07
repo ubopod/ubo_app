@@ -152,6 +152,25 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(llm.registered_functions, ['draw_image'])  # noqa: PT009
         self.assertIs(proxy.service, llm)  # noqa: PT009
 
+    async def test_generic_llm_proxy_deduplicates_reregistered_functions(self) -> None:
+        """Repeated registrations for the same tool name must overwrite, not grow."""
+        proxy = GenericLLMProxy()
+        llm = RecordingLLM()
+
+        async def replacement_handler(_params: object) -> None:
+            pass
+
+        proxy.register_function('brave_search', fake_function_handler)
+        proxy.register_function('brave_search', replacement_handler)
+        await proxy.set_service(llm)
+
+        self.assertEqual(llm.registered_functions, ['brave_search'])  # noqa: PT009
+        self.assertEqual(len(proxy._registered_functions), 1)  # noqa: PT009, SLF001
+        self.assertIs(  # noqa: PT009
+            proxy._registered_functions['brave_search'][0],  # noqa: SLF001
+            replacement_handler,
+        )
+
     async def test_session_lost_refresh_preserves_conversation_history(self) -> None:
         """Mid-turn tool refresh must push tools without resetting messages."""
         llm = RecordingLLM()

@@ -171,15 +171,15 @@ class GenericLLMProxy(LLMService):
         self._service: LLMService[Any] | None = None
         self._processor_setup: FrameProcessorSetup | None = None
         self._start_frame: StartFrame | None = None
-        self._registered_functions: list[
+        self._registered_functions: dict[
+            str | None,
             tuple[
-                str | None,
                 FunctionCallHandler,
                 bool | None,
                 float | None,
                 bool | None,
-            ]
-        ] = []
+            ],
+        ] = {}
 
     @property
     def service(self) -> LLMService[Any] | None:
@@ -216,14 +216,11 @@ class GenericLLMProxy(LLMService):
             timeout_secs=timeout_secs,
             cancellable_by_llm=cancellable_by_llm,
         )
-        self._registered_functions.append(
-            (
-                function_name,
-                handler,
-                cancel_on_interruption,
-                timeout_secs,
-                cancellable_by_llm,
-            ),
+        self._registered_functions[function_name] = (
+            handler,
+            cancel_on_interruption,
+            timeout_secs,
+            cancellable_by_llm,
         )
         if self._service is not None:
             self._service.register_function(
@@ -246,11 +243,13 @@ class GenericLLMProxy(LLMService):
         self._service.push_frame = self.push_frame
         for (
             function_name,
-            handler,
-            cancel_on_interruption,
-            timeout_secs,
-            cancellable_by_llm,
-        ) in self._registered_functions:
+            (
+                handler,
+                cancel_on_interruption,
+                timeout_secs,
+                cancellable_by_llm,
+            ),
+        ) in self._registered_functions.items():
             self._service.register_function(
                 function_name,
                 handler,
