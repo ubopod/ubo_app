@@ -158,3 +158,32 @@ async def test_end_sentinel_arriving_first_still_plays_following_chunks(
     (action,) = audio.store.dispatch.call_args.args
     assert isinstance(action, audio.module.AudioPlaybackDoneAction)
     assert action.id == 'sequence'
+
+
+async def test_stop_and_restart_with_same_id_during_grace_does_not_corrupt_new_sequence(
+    audio: SimpleNamespace,
+) -> None:
+    """Stopping and restarting the same id during grace keeps the new run intact."""
+    old_playback = asyncio.create_task(audio.send(5))
+    await asyncio.sleep(0)
+
+    with audio.manager.audio_buffers_lock:
+        audio.manager.audio_buffers.clear()
+        audio.manager.audio_heads.clear()
+
+    # Start a brand-new sequence with the same id while old_playback is still
+    # asleep in the grace loop.
+    new_playback = asyncio.create_task(audio.send(0))
+    await asyncio.sleep(0.02)
+    await audio.send(1)
+    await audio.send(2, is_end=True)
+
+    await asyncio.wait_for(asyncio.gather(old_playback, new_playback), timeout=5)
+
+    assert audio.played_indices() == [0, 1]
+    assert audio.manager.audio_buffers == {}
+    assert audio.manager.audio_heads == {}
+    audio.store.dispatch.assert_called_once()
+    (action,) = audio.store.dispatch.call_args.args
+    assert isinstance(action, audio.module.AudioPlaybackDoneAction)
+    assert action.id == 'sequence'

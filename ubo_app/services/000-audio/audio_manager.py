@@ -465,15 +465,16 @@ class AudioManager:
         # that will never arrive would hang the loop below.
         # Polls because chunks are added from other threads, each with its own
         # event loop, and ``asyncio.Event`` isn't thread-safe.
-        while (  # noqa: ASYNC110
-            0 not in buffer
-            and id in self.audio_heads
-            and time.monotonic() < start_deadline
-        ):
+        while time.monotonic() < start_deadline:
+            with self.audio_buffers_lock:
+                if 0 in buffer or self.audio_buffers.get(id) is not buffer:
+                    break
             await asyncio.sleep(0.01)
         with self.audio_buffers_lock:
-            # Playback may have been stopped meanwhile; don't bring it back.
-            if self.audio_buffers.get(id) is buffer:
+            # Playback may have been stopped (or restarted with the same id)
+            # meanwhile; don't bring the old sequence back or touch the new one.
+            owns_sequence = self.audio_buffers.get(id) is buffer
+            if owns_sequence:
                 self.audio_heads[id] = min(buffer)
 
         # Fallback grace period when a producer doesn't send the
@@ -491,8 +492,15 @@ class AudioManager:
         )
         empty_polls = 0
         fallback_fired = False
-        while id in self.audio_heads:
-            head_sample = buffer.get(self.audio_heads.get(id, -1), not_provided)
+        while owns_sequence:
+            with self.audio_buffers_lock:
+                if (
+                    self.audio_buffers.get(id) is not buffer
+                    or id not in self.audio_heads
+                ):
+                    break
+                head_index = self.audio_heads[id]
+                head_sample = buffer.get(head_index, not_provided)
             if head_sample is None:
                 # None signals end-of-stream — the producer's sentinel.
                 break
@@ -508,10 +516,14 @@ class AudioManager:
                 await asyncio.sleep(_poll_interval_seconds)
                 continue
             empty_polls = 0
-            head_index = self.audio_heads[id]
             await play(head_sample)
-            buffer.pop(head_index, None)
-            if id in self.audio_heads:
+            with self.audio_buffers_lock:
+                if (
+                    self.audio_buffers.get(id) is not buffer
+                    or id not in self.audio_heads
+                ):
+                    break
+                buffer.pop(head_index, None)
                 self.audio_heads[id] += 1
 
         if fallback_fired:
@@ -527,12 +539,17 @@ class AudioManager:
             extra={'sequence_id': id},
         )
         with self.audio_buffers_lock:
-            self.audio_buffers.pop(id, None)
-            self.audio_heads.pop(id, None)
-            # Propagate the original sequence's ``source`` so consumers
-            # (e.g. the chat reducer's "TTS playback finished" branch)
-            # match the same discriminator they used for the queue action.
-            store.dispatch(AudioPlaybackDoneAction(id=id, source=source))
+            replaced = (
+                id in self.audio_buffers and self.audio_buffers.get(id) is not buffer
+            )
+            if self.audio_buffers.get(id) is buffer:
+                self.audio_buffers.pop(id, None)
+                self.audio_heads.pop(id, None)
+            if not replaced:
+                # Propagate the original sequence's ``source`` so consumers
+                # (e.g. the chat reducer's "TTS playback finished" branch)
+                # match the same discriminator they used for the queue action.
+                store.dispatch(AudioPlaybackDoneAction(id=id, source=source))
 
         if self.pa:
             import pyaudio
