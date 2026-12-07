@@ -126,6 +126,25 @@ async def _read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes]:
     return message_type, payload
 
 
+# Precomputed protobuf wire tags for wrapping ``AudioPlayAudioSequenceEvent`` in
+# ``Event`` and ``SubscribeEventResponse`` without inspecting betterproto
+# metadata on every ~85 ms audio chunk.
+_AUDIO_EVENT_WRAPPER_TAGS: tuple[bytes, bytes] = (
+    _encode_varint(
+        Event._betterproto.meta_by_field_name[  # noqa: SLF001
+            'audio_play_audio_sequence_event'
+        ].number
+        << 3
+        | _WIRE_TYPE_LENGTH_DELIMITED,
+    ),
+    _encode_varint(
+        SubscribeEventResponse._betterproto.meta_by_field_name['event'].number  # noqa: SLF001
+        << 3
+        | _WIRE_TYPE_LENGTH_DELIMITED,
+    ),
+)
+
+
 def _encode_audio_response(event: AudioPlayAudioSequenceEvent) -> bytes:
     """Encode ``SubscribeEventResponse(event=Event(...))`` for an audio event.
 
@@ -134,12 +153,7 @@ def _encode_audio_response(event: AudioPlayAudioSequenceEvent) -> bytes:
     of ~0.7 ms, for every ~85 ms of audio sent to each client.
     """
     payload = bytes(event)
-    for message_class, field_name in (
-        (Event, 'audio_play_audio_sequence_event'),
-        (SubscribeEventResponse, 'event'),
-    ):
-        number = message_class._betterproto.meta_by_field_name[field_name].number  # noqa: SLF001
-        tag = _encode_varint(number << 3 | _WIRE_TYPE_LENGTH_DELIMITED)
+    for tag in _AUDIO_EVENT_WRAPPER_TAGS:
         payload = tag + _encode_varint(len(payload)) + payload
     return payload
 
