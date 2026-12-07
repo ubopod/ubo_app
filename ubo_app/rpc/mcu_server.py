@@ -205,11 +205,24 @@ async def _serve_subscribe_event(
     # the two can't mix.
     audio_sender = McuAudioSender(send_audio)
     audio_task = asyncio.create_task(audio_sender.run())
+    next_task: asyncio.Task[SubscribeEventResponse] | None = None
     try:
-        async for response in agen:
-            if audio_task.done():
-                # It only ends by failing. Raise its error to close the connection.
+        while True:
+            next_task = asyncio.create_task(agen.__anext__())
+            done, _ = await asyncio.wait(
+                {next_task, audio_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if audio_task in done:
+                # It only ends by failing. Raise its error to close the
+                # connection immediately even if the event stream is idle.
                 audio_task.result()
+            try:
+                response = next_task.result()
+            except StopAsyncIteration:
+                break
+            finally:
+                next_task = None
             _, event = betterproto.which_one_of(response.event, 'event')
             if isinstance(event, AudioPlayAudioSequenceEvent):
                 audio_sender.add(event)
@@ -218,6 +231,11 @@ async def _serve_subscribe_event(
                 audio_sender.clear()
             await _write_message(writer, SUBSCRIBE_EVENT_RESPONSE, response)
     finally:
+        if next_task is not None:
+            if not next_task.done():
+                next_task.cancel()
+            with contextlib.suppress(BaseException):
+                await next_task
         audio_task.cancel()
         # Synchronous unsubscription on disconnect (see above).
         await agen.aclose()

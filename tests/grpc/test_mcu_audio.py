@@ -350,3 +350,36 @@ async def test_write_error_ends_the_subscription(
             SubscribeEventRequest().SerializeToString(),
             BrokenWriter(),  # pyright: ignore [reportArgumentType]
         )
+
+
+async def test_write_error_ends_idle_subscription(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed audio write must end an idle subscription immediately."""
+    closed = asyncio.Event()
+
+    class IdleStoreService:
+        async def subscribe_event(
+            self,
+            _request: SubscribeEventRequest,
+        ) -> AsyncIterator[SubscribeEventResponse]:
+            try:
+                yield SubscribeEventResponse(
+                    event=Event(audio_play_audio_sequence_event=_event(0)),
+                )
+                await asyncio.Event().wait()
+            finally:
+                closed.set()
+
+    class BrokenWriter(_Writer):
+        async def drain(self) -> None:
+            raise ConnectionResetError
+
+    monkeypatch.setattr(mcu_server, 'StoreService', IdleStoreService)
+    async with asyncio.timeout(2):
+        with pytest.raises(ConnectionResetError):
+            await mcu_server._serve_subscribe_event(  # noqa: SLF001
+                SubscribeEventRequest().SerializeToString(),
+                BrokenWriter(),  # pyright: ignore [reportArgumentType]
+            )
+    assert closed.is_set()
