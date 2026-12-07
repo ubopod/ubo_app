@@ -396,3 +396,12 @@ def test_watch_lit_exits_when_peer_socket_closes_while_dark(
 
     assert not watcher.is_alive()
     assert received == ['dark']
+
+
+def test_brightness_page_text_uses_lvgl_safe_ascii() -> None:
+    """Status text must stay ASCII so LVGL's Montserrat font renders every glyph."""
+    (menu,) = load_service_modules(SERVICE_PATH, 'menu')
+    text = menu._page_text(0.5)  # noqa: SLF001
+
+    assert text.isascii()
+    assert '50%' in text

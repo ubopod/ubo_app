@@ -52,7 +52,8 @@ _ICON = '󰛨'
 
 
 def _page_text(brightness: float) -> str:
-    return f'{round(brightness * 100)}%\n↑ / ↓ to adjust'
+    # ASCII only: LVGL's Montserrat font does not include Unicode arrow glyphs.
+    return f'{round(brightness * 100)}%\nUp / Down to adjust'
 
 
 def _preview(level: float) -> None:
