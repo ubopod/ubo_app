@@ -74,6 +74,7 @@ class EnginesManager:
             dict[str, tuple[str, WakeMode]],
         ] = {}
         self._enabled_engines: set[WakeWordEngineName] = set()
+        self._speech_active = False
         # Last detection time *per mode* — debounce de-dupes the same wake (e.g.
         # a word matching both wake engines) without letting one mode's
         # detection suppress another's (notably a STOP_TALKING right after a wake).
@@ -146,12 +147,14 @@ class EnginesManager:
         if event.audio_source:
             return
         self.mic_buffer.add(event.timestamp, event.sample)
-        targets = {
-            self._speech_engine,
-            *(self._wake_engines[name] for name in self._enabled_engines),
-        }
-        for engine in targets:
-            await engine.queue_audio_chunk(event.sample_speech_recognition)
+        if self._speech_active:
+            await self._speech_engine.queue_audio_chunk(
+                event.sample_speech_recognition,
+            )
+        for name in self._enabled_engines:
+            await self._wake_engines[name].queue_audio_chunk(
+                event.sample_speech_recognition,
+            )
 
     async def _sync_wake_engines(
         self,
@@ -238,19 +241,27 @@ class EnginesManager:
         if status == SpeechRecognitionStatus.IDLE or is_remote_session:
             # A remote-mic session's audio is dropped by ``_queue_chunk``, so Vosk
             # can never hear it — leave the grammar disarmed rather than pretend.
+            self._speech_active = False
+            await self._speech_engine.deactivate_speech_recognition()
+            return
+
+        phrases = [
+            phrase
+            for intent in intents
+            for phrase in expand_phrases(intent.phrases)
+        ]
+        if not phrases:
+            # No local commands are configured — leave Vosk disarmed instead of
+            # decoding every Short Chat chunk against ``["[unk]"]``.
+            self._speech_active = False
             await self._speech_engine.deactivate_speech_recognition()
             return
 
         # ``activate_speech_recognition`` refuses to re-enter while a recognition
         # is ongoing, and this autorun re-fires on every intent edit.
         await self._speech_engine.deactivate_speech_recognition()
-        await self._speech_engine.activate_speech_recognition(
-            phrases=[
-                phrase
-                for intent in intents
-                for phrase in expand_phrases(intent.phrases)
-            ],
-        )
+        self._speech_active = True
+        await self._speech_engine.activate_speech_recognition(phrases=phrases)
 
     @store.with_state(
         lambda state: (
