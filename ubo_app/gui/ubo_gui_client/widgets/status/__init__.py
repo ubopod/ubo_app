@@ -13,6 +13,9 @@ from ubo_gui_client.gui_utils import UboPageWidget
 
 HORIZONTAL_PADDING = 20
 SPACING = 10
+# Four children in status.kv's vertical BoxLayout ([Widget, icon, text, Widget])
+# always create 3 spacing gaps, even when the icon label has height 0.
+SPACING_GAPS = 3
 MIN_TEXT_FONT_SIZE = 16
 FONT_SIZE_STEP = 2
 
@@ -50,13 +53,17 @@ class StatusRenderPage(UboPageWidget):
 
     def _fit_text(self: StatusRenderPage, *_: object) -> None:
         width = self.width - 2 * dp(HORIZONTAL_PADDING)
-        if width <= 0:
+        if width <= 0 or not self.text:
+            self.fitted_text_font_size = self.text_font_size
             return
-        available = self.height - self.padding_top - self.padding_bottom
+        available = (
+            self.height
+            - self.padding_top
+            - self.padding_bottom
+            - SPACING_GAPS * dp(SPACING)
+        )
         if self.icon:
-            available -= (
-                _text_height(self.icon, dp(self.icon_size), width) + dp(SPACING)
-            )
+            available -= _text_height(self.icon, dp(self.icon_size), width)
         size = self.text_font_size
         while (
             size > MIN_TEXT_FONT_SIZE
