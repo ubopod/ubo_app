@@ -179,8 +179,8 @@ def _register_static_menus() -> Subscriptions:
         # codes (under Phrases + Silence) and engine lifecycle (under Engines).
         RegisterSettingAppAction(
             category=SettingsCategory.ASSISTANT,
-            # Higher than every other Assistant entry (max is stt=50) so it sorts
-            # first (settings entries sort by priority descending).
+            # Higher than every other Assistant entry (next highest is
+            # Local Commands=60) so it sorts first (descending priority).
             priority=100,
             key='wake_up',
             label='Wake Up',
@@ -902,8 +902,8 @@ def _notify_shortcut_mode_removed() -> None:
             notification=Notification(
                 id='speech_recognition:shortcut-mode-removed',
                 title='Shortcut mode removed',
-                content='The Shortcut wake mode was removed. Say your voice '
-                'shortcuts in Short Chat instead.',
+                content='The Shortcut wake mode was removed. Say your local '
+                'commands in Short Chat instead.',
                 importance=Importance.HIGH,
                 display_type=NotificationDisplayType.STICKY,
                 icon='󰍬',

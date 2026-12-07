@@ -335,5 +335,3 @@ Related tests (unit tier runs with `uv run poe test:unit`):
 To exercise manually: Settings → Assistant → Wake Up to edit phrases/engines/models, or Settings →
 Assistant → Local Commands to add a command; then speak a wake phrase and confirm the ring
 indicator and the assistant/command effect.
-</content>
-</invoke>

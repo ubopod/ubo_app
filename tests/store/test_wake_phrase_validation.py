@@ -214,3 +214,43 @@ def test_collision_message_for_every_wake_mode(
 
         assert problems, mode
         assert 'Already used by' in problems[0], mode
+
+
+def test_collision_messages_match_current_ui_mode_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Collision labels match the UI names ('Short Chat' and 'Silence')."""
+    module = _load_validation(monkeypatch)
+    sr = importlib.import_module('ubo_app.store.services.speech_recognition')
+
+    state = SimpleNamespace(
+        wake_engines=(
+            SimpleNamespace(
+                engine=sr.WakeWordEngineName.MICROWAKEWORD,
+                triggers=(
+                    SimpleNamespace(
+                        id='t-quick',
+                        mode=sr.WakeMode.QUICK_CHAT,
+                        value='okay_nabu',
+                    ),
+                    SimpleNamespace(
+                        id='t-stop',
+                        mode=sr.WakeMode.STOP_TALKING,
+                        value='stop',
+                    ),
+                ),
+            ),
+        ),
+        conversation_end_phrases=(),
+    )
+
+    assert module.phrase_collisions(
+        'okay_nabu',
+        sr.WakeWordEngineName.MICROWAKEWORD,
+        state,
+    ) == ['Already used by Short Chat.']
+    assert module.phrase_collisions(
+        'stop',
+        sr.WakeWordEngineName.MICROWAKEWORD,
+        state,
+    ) == ['Already used by Silence.']

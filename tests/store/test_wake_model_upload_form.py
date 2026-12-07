@@ -338,3 +338,81 @@ def test_editing_a_trigger_opens_its_own_engines_form(
     edit(f'speech-recognition:edit-trigger:{engine.value}:quick_chat:t1')
 
     assert opened == [(engine, WakeMode.QUICK_CHAT, trigger)]
+
+
+def test_source_options_default_to_microwakeword_first(menu: ModuleType) -> None:
+    """Default engine microWakeWord comes first in Trigger Source."""
+    from ubo_app.store.services.speech_recognition import (
+        SpeechRecognitionState,
+        WakeWordEngineConfig,
+        WakeWordModelStatusEntry,
+    )
+
+    state = SpeechRecognitionState(
+        wake_engines=(
+            WakeWordEngineConfig(engine=OWW, enabled=False, triggers=()),
+            WakeWordEngineConfig(engine=MICRO, enabled=True, triggers=()),
+        ),
+        wake_word_models_status=(
+            WakeWordModelStatusEntry(
+                engine=MICRO,
+                status=WakeWordModelStatus.AVAILABLE,
+            ),
+        ),
+        microwakeword_models=('okay_nabu',),
+    )
+
+    options = menu._source_options(state, [])  # noqa: SLF001
+
+    assert options[0] == 'microWakeWord'
+    assert options[1] == 'OpenWakeWord (disabled)'
+
+
+def test_end_phrases_form_rejects_spoken_wake_trigger_label(
+    menu: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Conversation end phrases collide with a trigger's spoken label, not just stem."""
+    from ubo_app.store.services.notifications import NotificationsAddAction
+    from ubo_app.store.services.speech_recognition import (
+        SpeechRecognitionSetConversationEndPhrasesAction,
+        SpeechRecognitionState,
+        WakeWordEngineConfig,
+    )
+
+    state = SpeechRecognitionState(
+        wake_engines=(
+            WakeWordEngineConfig(
+                engine=OWW,
+                enabled=True,
+                triggers=(
+                    WakeWordTrigger(
+                        id='oww-conv',
+                        label='Hey Jarvis',
+                        mode=WakeMode.CONVERSATION,
+                        value='hey_jarvis_v0.1',
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    async def _ubo_input(*, prompt: str, descriptions: list[Any]) -> tuple[None, Any]:
+        del prompt, descriptions
+        return (None, _Result({'phrases': 'hey jarvis'}))
+
+    monkeypatch.setattr(menu, 'ubo_input', _ubo_input)
+    monkeypatch.setattr(menu, '_read_speech_recognition_state', lambda: state)
+
+    engines_manager = SimpleNamespace(vosk_model=lambda: None)
+    asyncio.run(menu._end_phrases_form(engines_manager))  # noqa: SLF001
+
+    assert not any(
+        isinstance(action, SpeechRecognitionSetConversationEndPhrasesAction)
+        for action in _DISPATCHED
+    )
+    rejected = [
+        action for action in _DISPATCHED if isinstance(action, NotificationsAddAction)
+    ]
+    assert len(rejected) == 1
+    assert 'already used by a wake phrase' in rejected[0].notification.content

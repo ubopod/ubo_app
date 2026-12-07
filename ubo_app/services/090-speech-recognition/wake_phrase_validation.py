@@ -61,9 +61,9 @@ def validate_phrase(
 
 # Field-label per mode, for collision messages.
 _MODE_LABELS: dict[str, str] = {
-    'quick_chat': 'Quick Chat',
+    'quick_chat': 'Short Chat',
     'conversation': 'Conversation',
-    'stop_talking': 'Stop Talking',
+    'stop_talking': 'Silence',
     'home_assistant': 'Home Assistant',
 }
 

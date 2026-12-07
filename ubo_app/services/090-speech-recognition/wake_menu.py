@@ -173,13 +173,13 @@ def _clean_phrase_lines(raw: str) -> list[str]:
 
 # --- Web UI trigger editing (multi-step: pick source, then provide a value) ---
 
-_SOURCE_OPENWAKEWORD = 'OpenWakeWord'
 _SOURCE_MICROWAKEWORD = 'microWakeWord'
+_SOURCE_OPENWAKEWORD = 'OpenWakeWord'
 _SOURCE_PICOVOICE = 'Picovoice'
 _SOURCE_INFRARED = 'Infrared'
 _SOURCE_ORDER: tuple[str, ...] = (
-    _SOURCE_OPENWAKEWORD,
     _SOURCE_MICROWAKEWORD,
+    _SOURCE_OPENWAKEWORD,
     _SOURCE_PICOVOICE,
     _SOURCE_INFRARED,
 )
@@ -539,6 +539,18 @@ async def _infrared_value_form(
     store.dispatch(*actions)
 
 
+def _wake_trigger_phrases(state: SpeechRecognitionState) -> set[str]:
+    """Return casefolded spoken labels and raw values of all wake triggers."""
+    phrases: set[str] = set()
+    for config in state.wake_engines:
+        for trigger in config.triggers:
+            for candidate in (trigger.label, trigger.value):
+                normalized = candidate.strip().casefold()
+                if normalized:
+                    phrases.add(normalized)
+    return phrases
+
+
 async def _end_phrases_form(engines_manager: EnginesManager) -> None:
     """Edit the conversation end phrases (multiple alternatives, one per line).
 
@@ -576,11 +588,7 @@ async def _end_phrases_form(engines_manager: EnginesManager) -> None:
     raw = (result.data.get('phrases', '') if result else '') or ''
     lines = _clean_phrase_lines(raw)
     state = _read_speech_recognition_state()
-    wake_values = {
-        trigger.value.casefold()
-        for config in state.wake_engines
-        for trigger in config.triggers
-    }
+    wake_phrases = _wake_trigger_phrases(state)
     problems: list[str] = []
     if not lines:
         problems.append('Enter at least one phrase.')
@@ -589,7 +597,7 @@ async def _end_phrases_form(engines_manager: EnginesManager) -> None:
             problems += [
                 f'"{phrase}": {p}' for p in validate_phrase(phrase, model)
             ]
-        if phrase in wake_values:
+        if phrase in wake_phrases:
             problems.append(f'"{phrase}": already used by a wake phrase.')
     if problems:
         _notify_rejected(problems)
