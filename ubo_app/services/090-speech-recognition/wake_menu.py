@@ -1332,6 +1332,8 @@ def register_wake_handlers(  # noqa: C901, PLR0915
 
     def _toggle_mode(action_id: str) -> None:
         mode = WakeMode(action_id.removeprefix('speech-recognition:toggle-mode:'))
+        if mode not in _WAKE_MODE_META:
+            return
         is_on = mode in _read_speech_recognition_state().enabled_wake_modes
         store.dispatch(
             SpeechRecognitionSetWakeModeEnabledAction(mode=mode, enabled=not is_on),
@@ -1339,6 +1341,8 @@ def register_wake_handlers(  # noqa: C901, PLR0915
 
     def _add_trigger(action_id: str) -> None:
         mode = WakeMode(action_id.removeprefix('speech-recognition:add-trigger:'))
+        if mode not in _WAKE_MODE_META:
+            return
         create_task(_add_trigger_form(mode))
 
     def _open_trigger(action_id: str) -> None:
@@ -1391,12 +1395,13 @@ def register_wake_handlers(  # noqa: C901, PLR0915
             trigger_id,
         )
         store.dispatch(StackPopAction())
-        if trigger is None:
+        mode = WakeMode(mode_str)
+        if trigger is None or mode not in _WAKE_MODE_META:
             return
         create_task(
             _model_engine_value_form(
                 engine,
-                WakeMode(mode_str),
+                mode,
                 replace_target=trigger,
             ),
         )
@@ -1454,10 +1459,11 @@ def register_wake_handlers(  # noqa: C901, PLR0915
         ).split(':', 2)
         device = _find_ir_device(protocol, scancode)
         store.dispatch(StackPopAction())
-        if device is None:
+        mode = WakeMode(mode_str)
+        if device is None or mode not in _WAKE_MODE_META:
             return
         create_task(
-            _infrared_value_form(WakeMode(mode_str), replace_target=device),
+            _infrared_value_form(mode, replace_target=device),
         )
 
     def _remove_ir(action_id: str) -> None:

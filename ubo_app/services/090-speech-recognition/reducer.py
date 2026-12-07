@@ -311,6 +311,10 @@ def reducer(
             value=value,
             sensitivity=sensitivity,
         ):
+            if mode == WakeMode.INTENTS:
+                # Shortcut mode is retired; refuse stray/remote additions so no
+                # invisible trigger is persisted.
+                return state
             trigger = WakeWordTrigger(
                 id=trigger_id,
                 label=label,
@@ -343,8 +347,9 @@ def reducer(
             return replace(state, enabled_wake_modes=order_wake_modes(modes))
 
         case SpeechRecognitionSetWakeModeEnabledAction(mode=mode, enabled=enabled):
-            if mode == WakeMode.STOP_TALKING:
-                # Silence has no switch; ignore a stray toggle defensively.
+            if mode in (WakeMode.STOP_TALKING, WakeMode.INTENTS):
+                # Silence has no switch and Shortcut mode is retired; ignore
+                # stray toggles defensively.
                 return state
             modes = set(state.enabled_wake_modes)
             if enabled:

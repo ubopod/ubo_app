@@ -384,6 +384,35 @@ def test_retired_intents_mode_does_nothing(monkeypatch: pytest.MonkeyPatch) -> N
         assert not result.actions
 
 
+def test_retired_intents_mode_is_rejected_by_add_and_toggle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Untrusted clients must not persist triggers or enable retired INTENTS."""
+    ns = _load(monkeypatch)
+    state = _state(
+        ns,
+        ns.EngineConfig(engine=ns.Engine.MICROWAKEWORD, enabled=True, triggers=()),
+    )
+
+    after_add = ns.reducer(
+        state,
+        ns.WakeTriggerAddAction(
+            engine=ns.Engine.MICROWAKEWORD,
+            id='retired',
+            label='Old Shortcut',
+            mode=ns.WakeMode.INTENTS,
+            value='hey_jarvis',
+        ),
+    )
+    after_toggle = ns.reducer(
+        state,
+        ns.SetWakeModeEnabled(mode=ns.WakeMode.INTENTS, enabled=True),
+    )
+
+    assert after_add == state
+    assert after_toggle == state
+
+
 def test_wake_mode_order_matches_the_numbers_esp32_firmware_sends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
