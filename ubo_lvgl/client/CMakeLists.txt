@@ -112,9 +112,18 @@ add_executable(ubo_client_test_chunk tests/test_chunk.c)
 target_link_libraries(ubo_client_test_chunk PRIVATE ubo_client_core ubo_lvgl)
 target_compile_options(ubo_client_test_chunk PRIVATE -Wall -Wextra)
 
+# OOM guard test for StatusBarData translation in view_translate.c.
+add_executable(ubo_client_test_view_translate_oom tests/test_view_translate_oom.c)
+target_include_directories(ubo_client_test_view_translate_oom PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+target_link_libraries(ubo_client_test_view_translate_oom PRIVATE ubo_nanopb)
+target_compile_options(ubo_client_test_view_translate_oom PRIVATE -Wall -Wextra)
+
 add_test(NAME frame_codec COMMAND ubo_client_test_frame)
 add_test(NAME tcp_lite_frame_codec COMMAND ubo_client_test_tcp_lite_frame)
 add_test(NAME frame_chunk COMMAND ubo_client_test_chunk)
+add_test(NAME view_translate_oom COMMAND ubo_client_test_view_translate_oom)
 add_test(NAME decode_home
          COMMAND ubo_client_test_decode home
                  ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/home_view.bin)
