@@ -16,7 +16,7 @@ import uuid
 from engines_registry import LLM_ENGINES
 
 from ubo_app.colors import DANGER_COLOR, INFO_COLOR
-from ubo_app.store.core.action_registry import register_action
+from ubo_app.store.core.action_registry import register_action, unregister_action
 from ubo_app.store.core.types import (
     MenuGoBackAction,
     MenuItemData,
@@ -125,8 +125,14 @@ async def probe_llm_model(llm_name: AssistantLLMName, model: str) -> str | None:
         if isinstance(event.data, AssistanceErrorFrame):
             error = event.data.error or 'The provider returned an error.'
             loop.call_soon_threadsafe(resolve, error)
-        elif isinstance(event.data, AssistanceTextFrame) and event.data.text:
-            loop.call_soon_threadsafe(resolve, None)
+        elif isinstance(event.data, AssistanceTextFrame):
+            if event.data.text:
+                loop.call_soon_threadsafe(resolve, None)
+            elif event.data.is_last_frame:
+                loop.call_soon_threadsafe(
+                    resolve,
+                    'The model returned an empty reply.',
+                )
 
     subscription = store.subscribe_event(AssistantHandleReportEvent, on_report)
     try:
@@ -205,21 +211,33 @@ def _ask_after_failure(llm_name: AssistantLLMName, model: str, error: str) -> No
     if len(error) > _MAX_ERROR_LENGTH:
         error = error[: _MAX_ERROR_LENGTH - 1].rstrip() + '…'
 
+    token = uuid.uuid4().hex
+    retry_action_id = f'{RETRY_ACTION_ID}:{token}'
+    use_anyway_action_id = f'{USE_ANYWAY_ACTION_ID}:{token}'
+    cancel_action_id = f'{CANCEL_ACTION_ID}:{token}'
+
+    def _cleanup() -> None:
+        unregister_action(retry_action_id)
+        unregister_action(use_anyway_action_id)
+        unregister_action(cancel_action_id)
+
     def retry() -> None:
+        _cleanup()
         store.dispatch(MenuGoBackAction())
         create_task(check_and_save(llm_name, model))
 
     def use_anyway() -> None:
+        _cleanup()
         store.dispatch(MenuGoBackAction())
         _save(llm_name, model)
 
-    register_action(RETRY_ACTION_ID, retry, allow_reregister=True)
-    register_action(USE_ANYWAY_ACTION_ID, use_anyway, allow_reregister=True)
-    register_action(
-        CANCEL_ACTION_ID,
-        lambda: store.dispatch(MenuGoBackAction()),
-        allow_reregister=True,
-    )
+    def cancel() -> None:
+        _cleanup()
+        store.dispatch(MenuGoBackAction())
+
+    register_action(retry_action_id, retry, allow_reregister=True)
+    register_action(use_anyway_action_id, use_anyway, allow_reregister=True)
+    register_action(cancel_action_id, cancel, allow_reregister=True)
     store.dispatch(
         StackPushPromptAction(
             title='Model Test Failed',
@@ -230,19 +248,19 @@ def _ask_after_failure(llm_name: AssistantLLMName, model: str, error: str) -> No
                     key='retry',
                     label='Try Again',
                     icon='󰑐',
-                    action_id=RETRY_ACTION_ID,
+                    action_id=retry_action_id,
                 ),
                 MenuItemData(
                     key='use-anyway',
                     label='Use Anyway',
                     icon='󰄬',
-                    action_id=USE_ANYWAY_ACTION_ID,
+                    action_id=use_anyway_action_id,
                 ),
                 MenuItemData(
                     key='cancel',
                     label='Cancel',
                     icon='󰜺',
-                    action_id=CANCEL_ACTION_ID,
+                    action_id=cancel_action_id,
                 ),
             ),
         ),

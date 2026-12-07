@@ -1632,7 +1632,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
                 )
                 items.append(
                     MenuItemData(
-                        key=model,
+                        key=f'select:{model}',
                         label=model,
                         icon=parameters['icon'],
                         background_color=parameters.get('background_color'),

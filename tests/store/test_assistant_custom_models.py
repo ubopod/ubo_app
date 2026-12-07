@@ -283,10 +283,12 @@ def _report(
     custom_models: ModuleType,
     session_id: str,
     frame: str,
+    *,
+    is_last_frame: bool = False,
     **kwargs: Any,  # noqa: ANN401
 ) -> Any:  # noqa: ANN401
     data = getattr(custom_models, frame)(
-        is_last_frame=False,
+        is_last_frame=is_last_frame,
         timestamp=0,
         id='x',
         index=0,
@@ -398,6 +400,30 @@ async def test_probe_omits_test_tool_for_providers_without_live_tools(
     assert await task is None
 
 
+@pytest.mark.asyncio
+async def test_probe_fails_fast_on_empty_terminal_text_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty final text frame must fail immediately instead of timing out."""
+    custom_models, fake = _with_fake_store(monkeypatch)
+    task, session_id = await _start_probe(custom_models, fake)
+    assert fake.handler is not None
+
+    fake.handler(
+        _report(
+            custom_models,
+            session_id,
+            'AssistanceTextFrame',
+            text='',
+            is_last_frame=True,
+        ),
+    )
+
+    assert await asyncio.wait_for(task, timeout=1) == (
+        'The model returned an empty reply.'
+    )
+
+
 # --- The add flow ------------------------------------------------------------------
 
 
@@ -488,10 +514,43 @@ async def test_a_failed_model_can_be_used_anyway(
         'Cancel',
     ]
 
-    actions[custom_models.USE_ANYWAY_ACTION_ID]()
+    actions[prompt.items[1].action_id]()
 
     (selection,) = _selections(custom_models, fake)
     assert (selection.model, selection.custom_models) == ('gpt-typo', ('gpt-typo',))
+
+
+@pytest.mark.asyncio
+async def test_concurrent_failure_prompts_do_not_overwrite_each_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two open failure prompts must retain independent Use Anyway actions."""
+    custom_models, fake, actions, _ = _setup_flow(
+        monkeypatch,
+        typed='ignored',
+        probe_error='404 not found',
+    )
+    await custom_models.check_and_save(
+        custom_models.AssistantLLMName.OPENAI,
+        'model-first',
+    )
+    await custom_models.check_and_save(
+        custom_models.AssistantLLMName.ANTHROPIC,
+        'model-second',
+    )
+    prompts = [
+        action
+        for action in fake.dispatched
+        if isinstance(action, custom_models.StackPushPromptAction)
+    ]
+    assert len(prompts) == 2
+    assert prompts[0].items[1].action_id != prompts[1].items[1].action_id
+
+    actions[prompts[0].items[1].action_id]()
+
+    (selection,) = _selections(custom_models, fake)
+    assert selection.llm_name == custom_models.AssistantLLMName.OPENAI
+    assert selection.model == 'model-first'
 
 
 @pytest.mark.asyncio
