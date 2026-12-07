@@ -507,6 +507,20 @@ def test_default_models_are_only_installed_for_the_default_triggers(
     assert module.scan_models() == []
 
 
+def test_default_models_reject_spoofed_value_with_default_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Matching a default trigger id with an unexpected value must be ignored."""
+    module, _ = _load(monkeypatch, tmp_path)
+    default = _default_triggers(module)[0]
+    spoofed = SimpleNamespace(id=default.id, value='../outside')
+
+    module.install_default_models((spoofed,))
+
+    assert module.scan_models() == []
+
+
 def test_set_triggers_waits_for_in_flight_detect_before_closing_models(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

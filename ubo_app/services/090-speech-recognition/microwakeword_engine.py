@@ -256,12 +256,15 @@ def install_default_models(triggers: Sequence[WakeWordTrigger]) -> None:
     under a user's own trigger that its sensitivity wasn't tuned for. Deleting a
     model also removes its triggers, so a deleted default is never reinstalled.
     """
-    default_ids = {trigger.id for trigger in DEFAULT_MICROWAKEWORD_TRIGGERS}
+    default_pairs = {
+        (trigger.id, trigger.value) for trigger in DEFAULT_MICROWAKEWORD_TRIGGERS
+    }
     installed = scan_models()
     missing = [
         trigger.value
         for trigger in triggers
-        if trigger.id in default_ids and trigger.value not in installed
+        if (trigger.id, trigger.value) in default_pairs
+        and trigger.value not in installed
     ]
     if not missing:
         return
