@@ -88,9 +88,11 @@ class EnginesManager:
             lambda state: (
                 state.speech_recognition.wake_engines,
                 state.speech_recognition.enabled_wake_modes,
-                # Re-sync when the on-disk model pool changes so an engine whose
-                # model arrived after startup retries its (previously failed) load.
+                # Re-sync when either on-disk model pool changes so an engine
+                # whose model arrived after startup retries its (previously
+                # skipped/failed) load.
                 state.speech_recognition.openwakeword_models,
+                state.speech_recognition.microwakeword_models,
             ),
         )(self._sync_wake_engines)
 
@@ -157,6 +159,7 @@ class EnginesManager:
             tuple[WakeWordEngineConfig, ...],
             tuple[WakeMode, ...],
             tuple[str, ...],
+            tuple[str, ...],
         ],
     ) -> None:
         """Push each enabled engine its active triggers; stop the rest.
@@ -166,7 +169,7 @@ class EnginesManager:
         whose mode is switched off in ``enabled_wake_modes`` is dropped; STOP_TALKING
         (Silence) has no switch and always rides along.
         """
-        configs, enabled_wake_modes, _openwakeword_models = data
+        configs, enabled_wake_modes, _openwakeword_models, _microwakeword_models = data
         enabled: set[WakeWordEngineName] = set()
         index: dict[WakeWordEngineName, dict[str, tuple[str, WakeMode]]] = {}
         for config in configs:

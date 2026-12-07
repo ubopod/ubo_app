@@ -939,8 +939,8 @@ def init_service() -> Subscriptions:
     register_default_bindable_actions()
     register_shortcut_actions()
 
-    # Before the engines first sync: a microWakeWord model that arrives later
-    # doesn't trigger another sync.
+    # Install bundled defaults before the engines first sync so boot doesn't
+    # miss them before the first model-pool scan completes.
     micro_install_default_models(_read_micro_triggers())
 
     engines_manager = EnginesManager()
