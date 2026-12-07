@@ -21,6 +21,7 @@ from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
 from pipecat.services.mcp_service import (
     MCPClient,
+    _connect_failure_cause,  # pyright: ignore[reportPrivateUsage]
     _streamable_http_transport,  # pyright: ignore[reportPrivateUsage]
 )
 
@@ -87,8 +88,11 @@ class GatewayMCPClient(MCPClient):
     """Pipecat MCP client for the ubo gateway, using a ``GatewaySession``.
 
     Pipecat builds its ``ClientSession`` without a request deadline and offers
-    no way to pass one, so ``start`` is its streamable HTTP branch with the
-    session class swapped, opening the transport with pipecat's own helper.
+    no way to pass one, so ``_run_session`` mirrors pipecat's single-task
+    session owner with ``GatewaySession`` swapped in. Keeping pipecat's
+    ``start``/``close`` machinery intact ensures open and close run on the
+    same task (as anyio requires) and ``close()`` actually tears down the
+    transport across tasks.
     """
 
     def __init__(
@@ -106,11 +110,14 @@ class GatewayMCPClient(MCPClient):
         super().__init__(server_params=self._gateway_params)
         self._on_session_lost = on_session_lost
 
-    async def start(self) -> None:
-        """Open the transport and initialize the session."""
-        if self._active_session:
-            return
+    async def _run_session(
+        self,
+        ready: asyncio.Future[Any],
+        closing: asyncio.Event,
+    ) -> None:
+        """Own the gateway transport and session on one task until closed."""
         exit_stack = AsyncExitStack()
+        await exit_stack.__aenter__()
         try:
             read_stream, write_stream = await exit_stack.enter_async_context(
                 _streamable_http_transport(self._gateway_params),
@@ -123,11 +130,32 @@ class GatewayMCPClient(MCPClient):
                 ),
             )
             await session.initialize()
-        except Exception:
-            await exit_stack.aclose()
-            raise
+        except BaseException as raised:
+            unwound: BaseException | None = None
+            try:
+                await exit_stack.aclose()
+            except BaseException as exc:  # noqa: BLE001
+                unwound = exc
+            if not ready.cancelled():
+                ready.set_exception(
+                    _connect_failure_cause(unwound, raised)
+                    or ConnectionError(f'{self} could not connect to the MCP gateway'),
+                )
+            if isinstance(raised, asyncio.CancelledError):
+                raise
+            return
+
         self._exit_stack = exit_stack
         self._active_session = session
+        try:
+            if ready.cancelled():
+                return
+            ready.set_result(None)
+            await closing.wait()
+        finally:
+            self._active_session = None
+            self._exit_stack = None
+            await exit_stack.aclose()
 
 
 @dataclass(frozen=True)
@@ -345,6 +373,9 @@ async def create_combined_tools(
             try:
                 await mcp_client.start()
                 mcp_tools = await mcp_client.register_tools(llm_service)
+            except asyncio.CancelledError:
+                await mcp_client.close()
+                raise
             except Exception:
                 await mcp_client.close()
                 logger.exception(

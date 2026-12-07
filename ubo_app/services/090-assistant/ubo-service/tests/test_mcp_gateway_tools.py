@@ -248,3 +248,43 @@ async def test_successful_tool_call_does_not_report_a_lost_session() -> None:
 
     assert not result.is_error
     assert lost == []
+
+
+async def test_gateway_client_closes_transport_when_closed_from_another_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing from a different task than start() must tear down the transport."""
+    closed = asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def tracked_transport(
+        _params: object,
+    ) -> AsyncIterator[
+        tuple[
+            MemoryObjectReceiveStream[SessionMessage | Exception],
+            MemoryObjectSendStream[SessionMessage],
+        ]
+    ]:
+        try:
+            async with _fake_gateway('answer') as streams:
+                yield streams
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(tools, '_streamable_http_transport', tracked_transport)
+
+    # Start in one task (which then exits), mirroring `_update_llm_tools`.
+    combined = await asyncio.create_task(
+        create_combined_tools(
+            llm_service=_LLM(),
+            gateway_url='http://localhost:4322/mcp',
+            gateway_token='token',  # noqa: S106
+            on_gateway_session_lost=lambda: None,
+        ),
+    )
+    assert len(combined.mcp_clients) == 1
+    assert not closed.is_set()
+
+    # Close from a separate task, mirroring a subsequent refresh or cleanup().
+    await asyncio.create_task(combined.mcp_clients[0].close())
+    assert closed.is_set()
