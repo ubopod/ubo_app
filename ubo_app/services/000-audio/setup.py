@@ -127,18 +127,20 @@ def _init_output_routing() -> Subscriptions:
     ``AudioManager`` — in particular it does not have to wait for the ALSA card
     index, and can be wired up before the card is found.
     """
-    register_persistent_store(
-        'audio_state:selected_output',
-        lambda state: state.audio.selected_output,
-    )
-    register_persistent_store(
-        'audio_state:output_volumes',
-        lambda state: state.audio.output_volumes,
-    )
-    register_persistent_store(
-        'audio_state:is_lineout_auto_switch_enabled',
-        lambda state: state.audio.is_lineout_auto_switch_enabled,
-    )
+    persistent_subscriptions = [
+        register_persistent_store(
+            'audio_state:selected_output',
+            lambda state: state.audio.selected_output,
+        ),
+        register_persistent_store(
+            'audio_state:output_volumes',
+            lambda state: state.audio.output_volumes,
+        ),
+        register_persistent_store(
+            'audio_state:is_lineout_auto_switch_enabled',
+            lambda state: state.audio.is_lineout_auto_switch_enabled,
+        ),
+    ]
 
     @store.autorun(lambda state: state.audio.selected_output)
     def apply_selected_output(output: AudioOutput) -> None:
@@ -153,6 +155,7 @@ def _init_output_routing() -> Subscriptions:
     )
 
     return [
+        *persistent_subscriptions,
         apply_selected_output.unsubscribe,
         stop_watching_lineout_jack,
         register_output_menu(),
@@ -258,26 +261,28 @@ def init_service() -> Subscriptions:
                 event.sample,
             )
 
-    register_persistent_store(
-        'audio_state:playback_volume',
-        lambda state: state.audio.playback_volume,
-    )
-    register_persistent_store(
-        'audio_state:is_playback_mute',
-        lambda state: state.audio.is_playback_mute,
-    )
-    register_persistent_store(
-        'audio_state:capture_volume',
-        lambda state: state.audio.capture_volume,
-    )
-    register_persistent_store(
-        'audio_state:is_capture_mute',
-        lambda state: state.audio.is_capture_mute,
-    )
-    register_persistent_store(
-        'audio_state:notification_sound_level',
-        lambda state: state.audio.notification_sound_level,
-    )
+    persistent_subscriptions = [
+        register_persistent_store(
+            'audio_state:playback_volume',
+            lambda state: state.audio.playback_volume,
+        ),
+        register_persistent_store(
+            'audio_state:is_playback_mute',
+            lambda state: state.audio.is_playback_mute,
+        ),
+        register_persistent_store(
+            'audio_state:capture_volume',
+            lambda state: state.audio.capture_volume,
+        ),
+        register_persistent_store(
+            'audio_state:is_capture_mute',
+            lambda state: state.audio.is_capture_mute,
+        ),
+        register_persistent_store(
+            'audio_state:notification_sound_level',
+            lambda state: state.audio.notification_sound_level,
+        ),
+    ]
 
     output_subscriptions = _init_output_routing()
 
@@ -292,6 +297,7 @@ def init_service() -> Subscriptions:
 
     return [
         audio_manager.close,
+        *persistent_subscriptions,
         *output_subscriptions,
         store.subscribe_event(AudioInstallDriverEvent, _install_driver),
         store.subscribe_event(AudioPlayChimeEvent, play_chime),

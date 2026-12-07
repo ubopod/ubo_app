@@ -539,58 +539,60 @@ def _register_command_actions() -> Subscriptions:
 
 
 
-def _register_persistence() -> None:
+def _register_persistence() -> Subscriptions:
     """Register the persistent-store keys for wake engines, end phrases, commands."""
-    register_persistent_store(
-        'speech_recognition:wake_engines',
-        lambda state: json.dumps(
-            [
-                {
-                    'engine': config.engine.value,
-                    'enabled': config.enabled,
-                    'triggers': [
-                        {
-                            'id': trigger.id,
-                            'label': trigger.label,
-                            'mode': trigger.mode.value,
-                            'value': trigger.value,
-                            'sensitivity': trigger.sensitivity,
-                        }
-                        for trigger in config.triggers
-                    ],
-                }
-                for config in state.speech_recognition.wake_engines
+    return [
+        register_persistent_store(
+            'speech_recognition:wake_engines',
+            lambda state: json.dumps(
+                [
+                    {
+                        'engine': config.engine.value,
+                        'enabled': config.enabled,
+                        'triggers': [
+                            {
+                                'id': trigger.id,
+                                'label': trigger.label,
+                                'mode': trigger.mode.value,
+                                'value': trigger.value,
+                                'sensitivity': trigger.sensitivity,
+                            }
+                            for trigger in config.triggers
+                        ],
+                    }
+                    for config in state.speech_recognition.wake_engines
+                ],
+            ),
+        ),
+        register_persistent_store(
+            'speech_recognition:enabled_wake_modes',
+            lambda state: [
+                mode.value for mode in state.speech_recognition.enabled_wake_modes
             ],
         ),
-    )
-    register_persistent_store(
-        'speech_recognition:enabled_wake_modes',
-        lambda state: [
-            mode.value for mode in state.speech_recognition.enabled_wake_modes
-        ],
-    )
-    register_persistent_store(
-        'speech_recognition:conversation_end_phrases',
-        lambda state: list(state.speech_recognition.conversation_end_phrases),
-    )
-    register_persistent_store(
-        COMMANDS_PERSISTENT_KEY,
-        lambda state: json.dumps(
-            [
-                {
-                    'id': command.id,
-                    'label': command.label,
-                    'phrases': command.phrases,
-                    'action_keys': command.action_keys,
-                }
-                for command in state.speech_recognition.intents
-            ],
+        register_persistent_store(
+            'speech_recognition:conversation_end_phrases',
+            lambda state: list(state.speech_recognition.conversation_end_phrases),
         ),
-    )
-    register_persistent_store(
-        SEEDED_IDS_PERSISTENT_KEY,
-        lambda state: list(state.speech_recognition.seeded_default_ids),
-    )
+        register_persistent_store(
+            COMMANDS_PERSISTENT_KEY,
+            lambda state: json.dumps(
+                [
+                    {
+                        'id': command.id,
+                        'label': command.label,
+                        'phrases': command.phrases,
+                        'action_keys': command.action_keys,
+                    }
+                    for command in state.speech_recognition.intents
+                ],
+            ),
+        ),
+        register_persistent_store(
+            SEEDED_IDS_PERSISTENT_KEY,
+            lambda state: list(state.speech_recognition.seeded_default_ids),
+        ),
+    ]
 
 
 # Stable id so each progress update replaces (not stacks) the same notification.
@@ -934,7 +936,7 @@ def init_service() -> Subscriptions:
     if had_shortcut_wake_triggers() or had_shortcut_commands():
         _notify_shortcut_mode_removed()
 
-    _register_persistence()
+    persistence_subscriptions = _register_persistence()
 
     register_default_bindable_actions()
     register_shortcut_actions()
@@ -1148,6 +1150,7 @@ def init_service() -> Subscriptions:
     )
 
     return [
+        *persistence_subscriptions,
         *engines_manager.subscriptions,
         assistant_listening_arming.unsubscribe,
         unlink_shortcut_infrared_keys.unsubscribe,
