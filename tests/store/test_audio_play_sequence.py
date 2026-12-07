@@ -142,3 +142,19 @@ async def test_stop_while_waiting_for_the_first_chunk_plays_nothing(
     (action,) = audio.store.dispatch.call_args.args
     assert isinstance(action, audio.module.AudioPlaybackDoneAction)
     assert action.id == 'sequence'
+
+
+async def test_end_sentinel_arriving_first_still_plays_following_chunks(
+    audio: SimpleNamespace,
+) -> None:
+    """An end sentinel overtaking chunk 0 must not drop the sequence."""
+    await audio.send(1, is_end=True)
+    await asyncio.wait_for(audio.send(0), timeout=5)
+
+    assert audio.played_indices() == [0]
+    assert audio.manager.audio_buffers == {}
+    assert audio.manager.audio_heads == {}
+    audio.store.dispatch.assert_called_once()
+    (action,) = audio.store.dispatch.call_args.args
+    assert isinstance(action, audio.module.AudioPlaybackDoneAction)
+    assert action.id == 'sequence'

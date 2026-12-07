@@ -393,14 +393,15 @@ class AudioManager:
         )
         start_deadline = time.monotonic() + SEQUENCE_START_GRACE_SECONDS
         with self.audio_buffers_lock:
-            if not (already_playing := id in self.audio_buffers):
-                self.audio_buffers[id] = {}
+            already_playing = id in self.audio_heads
+            if sample is None and not already_playing and index == 0:
+                return
+            buffer = self.audio_buffers.setdefault(id, {})
+            buffer[index] = sample
+            if not already_playing and sample is not None:
                 # Provisional: moved to the lowest received index before
                 # playback starts, see below.
                 self.audio_heads[id] = index
-
-            buffer = self.audio_buffers[id]
-            buffer[index] = sample
 
         if already_playing or sample is None:
             return
