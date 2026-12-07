@@ -205,8 +205,8 @@ def _create_run_device_command_function(
     return FunctionSchema(
         name='run_device_command',
         description=(
-            'Run one of the voice shortcuts the user has configured on their '
-            'device. Use this when the user asks for something a shortcut '
+            'Run one of the local commands the user has configured on their '
+            'device. Use this when the user asks for something a local command '
             'already does, even if they phrased it differently.\n'
             f'Available commands:\n{descriptions}'
         ),
@@ -354,7 +354,7 @@ async def create_combined_tools(
         gateway_url: Streamable HTTP endpoint of the MCP gateway, or ``None`` to
             skip MCP tools (e.g. no servers enabled).
         gateway_token: Bearer token for the gateway.
-        device_commands: The user's configured voice shortcuts, exposed as the
+        device_commands: The user's configured local commands, exposed as the
             ``run_device_command`` tool. Empty means the tool is omitted.
         on_gateway_session_lost: Called when a tool call finds that the gateway
             has ended the session, so the caller can reconnect and re-register.

@@ -481,8 +481,9 @@ async def _run_request(  # noqa: C901, PLR0912, PLR0915
 
     context_aggregator: LLMContextAggregatorPair | None = None
     if LLM in stages:
-        # One-shot requests get no tools, so the tool instructions are omitted.
-        # A caller-supplied prompt still wins over the user's selection.
+        # One-shot requests omit live-tool instructions from the system prompt
+        # (even when include_test_tool=True attaches _TEST_TOOL to probe tool
+        # support). A caller-supplied prompt still wins over the user's choice.
         system_prompt = event.system_prompt or system_prompt_watcher.compose(
             include_tools=False,
         )

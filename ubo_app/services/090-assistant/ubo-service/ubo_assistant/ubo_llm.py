@@ -916,9 +916,9 @@ class UboLLMService(UboLLMSwitchService):
         )
 
     async def run_device_command(self, params: FunctionCallParams) -> None:
-        """Run one of the user's configured voice shortcuts (stage 2).
+        """Run one of the user's configured local commands (stage 2).
 
-        Stage 1 matches shortcut phrases locally against the Vosk grammar and
+        Stage 1 matches local command phrases locally against the Vosk grammar and
         never reaches the LLM. This is the fallback for a near-miss phrasing that
         did.
 
