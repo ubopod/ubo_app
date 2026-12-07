@@ -454,3 +454,46 @@ async def test_run_drops_a_result_from_a_window_that_already_ended(
     assert reported == []
     assert old_voice == []
     assert new_voice == []
+
+
+async def test_reconcile_loads_model_and_builds_recognizer_off_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Kaldi model load and grammar compilation must run off the event loop thread."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    module = _load_vosk_engine(monkeypatch)
+    event_loop_thread = threading.get_ident()
+    call_threads: dict[str, int] = {}
+
+    def fake_load_model(_model_id: str) -> SimpleNamespace:
+        call_threads['load_model'] = threading.get_ident()
+        return SimpleNamespace(kind='model')
+
+    def fake_make_recognizer(_model: object, _phrases: object) -> SimpleNamespace:
+        call_threads['make_recognizer'] = threading.get_ident()
+        return SimpleNamespace(kind='recognizer')
+
+    monkeypatch.setattr(module, '_read_selected_model', lambda: 'm1')
+    monkeypatch.setattr(module, 'model_path_for', lambda model_id: tmp_path / model_id)
+    monkeypatch.setattr(module, '_load_model', fake_load_model)
+    monkeypatch.setattr(module, '_make_recognizer', fake_make_recognizer)
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        engine = SimpleNamespace(
+            process_executor=executor,
+            ongoing_recognition=SimpleNamespace(),
+            _phrases=('lights on', '[unk]'),
+        )
+        state = module._RecognizerState(None, None, None, None, 0.0)  # noqa: SLF001
+        state = await module.VoskEngine._reconcile(engine, state)  # noqa: SLF001
+    finally:
+        executor.shutdown(wait=True)
+
+    assert state.model is not None
+    assert state.recognizer is not None
+    assert call_threads['load_model'] != event_loop_thread
+    assert call_threads['make_recognizer'] != event_loop_thread

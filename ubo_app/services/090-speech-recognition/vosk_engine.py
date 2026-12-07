@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from asyncio import get_event_loop
 from concurrent.futures import ThreadPoolExecutor
@@ -95,7 +94,10 @@ def _make_recognizer(
     )
 
 
-def _reconcile_model(state: _RecognizerState) -> _RecognizerState:
+async def _reconcile_model(
+    state: _RecognizerState,
+    executor: ThreadPoolExecutor | None,
+) -> _RecognizerState:
     """Load the selected model if it isn't the loaded one, dropping the recognizer.
 
     When the selected model isn't ready, the previous one (if any) is kept along
@@ -109,10 +111,11 @@ def _reconcile_model(state: _RecognizerState) -> _RecognizerState:
     # Attempt a load, but no more than once per ``_MODEL_RETRY_INTERVAL_SECONDS``
     # so a missing / mid-extraction model doesn't get hammered (and logged) on
     # every mic chunk.
-    now = get_event_loop().time()
+    loop = get_event_loop()
+    now = loop.time()
     if now < state.retry_at:
         return state
-    new_model = _load_model(requested_model_id)
+    new_model = await loop.run_in_executor(executor, _load_model, requested_model_id)
     if new_model is not None:
         logger.debug(
             'Vosk - Loaded model',
@@ -145,7 +148,6 @@ class VoskEngine(BaseVosk, SpeechRecognitionMixin):
 
     def __init__(self) -> None:
         """Initialize Vosk speech recognition engine."""
-        self.grammar_lock = asyncio.Lock()
         self.process_executor = ThreadPoolExecutor(max_workers=1)
         # The single loaded model instance, cached for vocabulary validation
         # (end-phrase editing). None until ``_reconcile`` first loads a model;
@@ -203,24 +205,32 @@ class VoskEngine(BaseVosk, SpeechRecognitionMixin):
         runtime self-heals on the next chunk — no app restart, unlike an eager
         load that would crash the engine at boot when the model is still missing.
 
+        Both model loading and Kaldi grammar compilation run on
+        ``process_executor`` so they never block the asyncio event loop.
         The recognizer only exists while a recognition is armed, and is rebuilt
         for each one so nothing decoded in a previous window carries over.
         """
-        async with self.grammar_lock:
-            state = _reconcile_model(state)
-            # Cache the one model instance for end-phrase validation (under
-            # ``grammar_lock``); never a second ``Model``.
-            self._loaded_model = state.model
+        executor = getattr(self, 'process_executor', None)
+        state = await _reconcile_model(state, executor)
+        # Cache the one model instance for end-phrase validation; never a
+        # second ``Model``.
+        self._loaded_model = state.model
 
-            recognition = self.ongoing_recognition
-            if recognition is None or state.model is None:
-                return state._replace(recognizer=None, recognition=None)
-            if recognition is state.recognition:
-                return state
-            return state._replace(
-                recognizer=_make_recognizer(state.model, self._phrases),
-                recognition=recognition,
-            )
+        recognition = self.ongoing_recognition
+        if recognition is None or state.model is None:
+            return state._replace(recognizer=None, recognition=None)
+        if recognition is state.recognition:
+            return state
+        recognizer = await get_event_loop().run_in_executor(
+            executor,
+            _make_recognizer,
+            state.model,
+            self._phrases,
+        )
+        return state._replace(
+            recognizer=recognizer,
+            recognition=recognition,
+        )
 
     @override
     async def _run(self) -> None:
