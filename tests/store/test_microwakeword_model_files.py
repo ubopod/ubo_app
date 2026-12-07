@@ -505,3 +505,77 @@ def test_default_models_are_only_installed_for_the_default_triggers(
     module.install_default_models(())
 
     assert module.scan_models() == []
+
+
+def test_set_triggers_waits_for_in_flight_detect_before_closing_models(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """``set_triggers`` must not close a model while ``_detect`` is using it."""
+    import threading
+    import time
+
+    module, _ = _load(monkeypatch, tmp_path)
+    in_detect = threading.Event()
+    allow_finish = threading.Event()
+    closed_during_detect = False
+
+    class _FakeModel:
+        def __init__(self) -> None:
+            self.closed = False
+            self.in_streaming = False
+
+        def process_streaming(self, _frame: object) -> bool:
+            self.in_streaming = True
+            in_detect.set()
+            allow_finish.wait(timeout=5)
+            self.in_streaming = False
+            return True
+
+        def reset(self) -> None:
+            pass
+
+        def close(self) -> None:
+            nonlocal closed_during_detect
+            if self.in_streaming:
+                closed_during_detect = True
+            self.closed = True
+
+    class _FakeFeatures:
+        def process_streaming(self, _chunk: bytes) -> list[bytes]:
+            return [b'frame']
+
+    model = _FakeModel()
+    engine = module.MicroWakeWordEngine.__new__(module.MicroWakeWordEngine)
+    engine._model_lock = threading.Lock()  # noqa: SLF001
+    engine._features = _FakeFeatures()  # noqa: SLF001
+    engine._models = {'hey_jarvis': model}  # noqa: SLF001
+    engine._id_to_trigger = {'hey_jarvis': 't1'}  # noqa: SLF001
+    engine._id_to_sensitivity = {'hey_jarvis': 0.5}  # noqa: SLF001
+    engine._loaded_signature = ('hey_jarvis@0.5',)  # noqa: SLF001
+    engine.triggers = ()
+    engine.decide_running_state = lambda: None
+
+    fired: list[str] = []
+
+    def _run_detect() -> None:
+        fired.extend(engine._detect(b'\x00' * 320))  # noqa: SLF001
+
+    detect_thread = threading.Thread(target=_run_detect)
+    detect_thread.start()
+    assert in_detect.wait(timeout=5)
+
+    reload_thread = threading.Thread(target=engine.set_triggers, args=((),))
+    reload_thread.start()
+    time.sleep(0.05)
+
+    assert not model.closed
+    assert reload_thread.is_alive()
+
+    allow_finish.set()
+    detect_thread.join(timeout=5)
+    reload_thread.join(timeout=5)
+
+    assert not closed_during_detect
+    assert model.closed
+    assert fired == ['t1']
