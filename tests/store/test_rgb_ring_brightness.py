@@ -405,3 +405,22 @@ def test_brightness_page_text_uses_lvgl_safe_ascii() -> None:
 
     assert text.isascii()
     assert '50%' in text
+
+
+def test_rgb_ring_persisted_fields_use_default_factory_and_handle_invalid_enum() -> (
+    None
+):
+    """Persisted RGB ring fields load via default_factory and guard bad enums."""
+    from dataclasses import MISSING, fields
+
+    from ubo_app.store.services.rgb_ring import (
+        RgbRingBrightnessMode,
+        RgbRingState,
+        _parse_brightness_mode,
+    )
+
+    by_name = {f.name: f for f in fields(RgbRingState)}
+    for name in ('brightness_mode', 'manual_brightness'):
+        assert by_name[name].default is MISSING
+        assert by_name[name].default_factory is not MISSING
+    assert _parse_brightness_mode('bogus') == RgbRingBrightnessMode.DEFAULT

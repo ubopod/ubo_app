@@ -161,3 +161,23 @@ def test_audio_menu_rebuilds_do_not_reregister_action_handlers(
     )
 
     assert register_calls == []
+
+
+def test_notification_sound_level_uses_default_factory_and_falls_back_on_invalid() -> (
+    None
+):
+    """Persisted enum reads happen at instantiation and ignore unknown values."""
+    from dataclasses import MISSING, fields
+
+    from ubo_app.store.services.audio import (
+        AudioState,
+        NotificationSoundLevel,
+        _parse_notification_sound_level,
+    )
+
+    level_field = next(
+        f for f in fields(AudioState) if f.name == 'notification_sound_level'
+    )
+    assert level_field.default is MISSING
+    assert level_field.default_factory is not MISSING
+    assert _parse_notification_sound_level('bogus') == NotificationSoundLevel.ALL

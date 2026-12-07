@@ -344,6 +344,13 @@ def _capture_mute_default() -> bool:
     )
 
 
+def _parse_notification_sound_level(value: str) -> NotificationSoundLevel:
+    try:
+        return NotificationSoundLevel(value)
+    except ValueError:
+        return NotificationSoundLevel.ALL
+
+
 class AudioState(Immutable):
     """Audio state."""
 
@@ -392,10 +399,10 @@ class AudioState(Immutable):
     )
 
     notification_sound_level: NotificationSoundLevel = field(
-        default=read_from_persistent_store(
+        default_factory=lambda: read_from_persistent_store(
             'audio_state:notification_sound_level',
             default=NotificationSoundLevel.ALL,
-            mapper=NotificationSoundLevel,
+            mapper=_parse_notification_sound_level,
         ),
     )
 

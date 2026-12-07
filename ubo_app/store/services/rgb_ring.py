@@ -193,13 +193,20 @@ MIN_MANUAL_BRIGHTNESS = 0.1
 MAX_BRIGHTNESS = 1.0
 
 
+def _parse_brightness_mode(value: str) -> RgbRingBrightnessMode:
+    try:
+        return RgbRingBrightnessMode(value)
+    except ValueError:
+        return RgbRingBrightnessMode.DEFAULT
+
+
 class RgbRingState(Immutable):
     is_busy: bool
     brightness_mode: RgbRingBrightnessMode = field(
-        default=read_from_persistent_store(
+        default_factory=lambda: read_from_persistent_store(
             'rgb_ring:brightness_mode',
             default=RgbRingBrightnessMode.DEFAULT,
-            mapper=RgbRingBrightnessMode,
+            mapper=_parse_brightness_mode,
         ),
     )
     # The ring sits next to the light sensor and lights it up, so Auto mode
@@ -210,7 +217,7 @@ class RgbRingState(Immutable):
     # does. A reading is only trusted after the ring has been dark for a while.
     is_lit: bool | None = None
     manual_brightness: float = field(
-        default=read_from_persistent_store(
+        default_factory=lambda: read_from_persistent_store(
             'rgb_ring:manual_brightness',
             default=MAX_BRIGHTNESS,
             output_type=float,
