@@ -572,6 +572,42 @@ def test_home_assistant_mode_is_matched_by_value_not_identity(
     assert len(_wyoming_wakes(ns, result)) == 1
 
 
+def test_home_assistant_trigger_is_gated_by_enabled_wake_modes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When HOME_ASSISTANT is disabled, audio detections must not wake Wyoming."""
+    ns = _load(monkeypatch)
+    trig = _trigger(
+        ns,
+        id='ha1',
+        mode=ns.WakeMode.HOME_ASSISTANT,
+        value='hey home assistant',
+    )
+    state = ns.reducer(
+        _state(
+            ns,
+            ns.EngineConfig(
+                engine=ns.Engine.MICROWAKEWORD,
+                enabled=True,
+                triggers=(trig,),
+            ),
+        ),
+        ns.SetWakeModeEnabled(mode=ns.WakeMode.HOME_ASSISTANT, enabled=False),
+    )
+    assert ns.WakeMode.HOME_ASSISTANT not in state.enabled_wake_modes
+
+    result = _detect(
+        ns,
+        state,
+        ns.Engine.MICROWAKEWORD,
+        'ha1',
+        phrase='hey home assistant',
+    )
+
+    assert _wyoming_wakes(ns, result) == []
+    assert _starts(ns, result) == []
+
+
 # ---------- engine / trigger config ----------
 
 

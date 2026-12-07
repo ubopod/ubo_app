@@ -217,16 +217,6 @@ def _apply_wake_mode(
     # Equality, not identity: a mode that has round-tripped through persistence
     # or the RPC layer compares equal to the canonical member without being it
     # (the same trap that made `connection_policy` bind the wrong interface).
-    if mode == WakeMode.HOME_ASSISTANT:
-        # A separate destination, not a local assistant mode: leave `status`
-        # (and therefore any in-flight local session) untouched, and stay out of
-        # the `assistant_enabled` gate below.
-        return CompleteReducerResult(
-            state=state,
-            actions=[
-                WyomingSatelliteWakeAction(phrase=phrase, detector=detector),
-            ],
-        )
     if (
         mode != WakeMode.STOP_TALKING
         and enforce_mode_gate
@@ -234,6 +224,15 @@ def _apply_wake_mode(
     ):
         # This mode's switch is off — swallow the wake without acting on it.
         return CompleteReducerResult(state=_idle(state), actions=[])
+    if mode == WakeMode.HOME_ASSISTANT:
+        # A separate destination, not a local assistant mode: leave `status`
+        # (and therefore any in-flight local session) untouched.
+        return CompleteReducerResult(
+            state=state,
+            actions=[
+                WyomingSatelliteWakeAction(phrase=phrase, detector=detector),
+            ],
+        )
     if (
         mode in _ASSISTANT_MODES
         and state.status == SpeechRecognitionStatus.IDLE
