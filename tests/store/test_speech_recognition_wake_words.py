@@ -304,14 +304,47 @@ def test_wake_detection_mid_session_does_not_disarm_stage_one(
 
 
 def test_unknown_trigger_id_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unknown trigger id is a no-op."""
+    """An unknown trigger id is a no-op and must not disarm an active session."""
     ns = _load(monkeypatch)
-    state = _state(
-        ns,
-        ns.EngineConfig(engine=ns.Engine.MICROWAKEWORD, enabled=True, triggers=()),
+    state = replace(
+        _state(
+            ns,
+            ns.EngineConfig(engine=ns.Engine.MICROWAKEWORD, enabled=True, triggers=()),
+        ),
+        status=ns.Status.ASSISTANT_WAITING,
     )
 
-    assert not _starts(ns, _detect(ns, state, ns.Engine.MICROWAKEWORD, 'nope'))
+    result = _detect(ns, state, ns.Engine.MICROWAKEWORD, 'nope')
+
+    assert result.state == state
+    assert not _starts(ns, result)
+
+
+def test_disabled_mode_detection_mid_session_does_not_disarm_stage_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Swallowing a disabled mode must leave ASSISTANT_WAITING armed."""
+    ns = _load(monkeypatch)
+    trig = _trigger(ns, id='w1', mode=ns.WakeMode.CONVERSATION, value='hey_jarvis')
+    state = replace(
+        ns.reducer(
+            _state(
+                ns,
+                ns.EngineConfig(
+                    engine=ns.Engine.OPENWAKEWORD,
+                    enabled=True,
+                    triggers=(trig,),
+                ),
+            ),
+            ns.SetWakeModeEnabled(mode=ns.WakeMode.CONVERSATION, enabled=False),
+        ),
+        status=ns.Status.ASSISTANT_WAITING,
+    )
+
+    result = _detect(ns, state, ns.Engine.OPENWAKEWORD, 'w1', phrase='hey_jarvis')
+
+    assert result.state == state
+    assert not _starts(ns, result)
 
 
 # ---------- direct mode trigger (Infrared-bound path) ----------

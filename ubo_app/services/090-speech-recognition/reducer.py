@@ -222,8 +222,9 @@ def _apply_wake_mode(
         and enforce_mode_gate
         and mode not in state.enabled_wake_modes
     ):
-        # This mode's switch is off — swallow the wake without acting on it.
-        return CompleteReducerResult(state=_idle(state), actions=[])
+        # This mode's switch is off — swallow the wake without disturbing any
+        # active session.
+        return CompleteReducerResult(state=state, actions=[])
     if mode == WakeMode.HOME_ASSISTANT:
         # A separate destination, not a local assistant mode: leave `status`
         # (and therefore any in-flight local session) untouched.
@@ -435,10 +436,7 @@ def reducer(
                 else None
             )
             if trigger is None:
-                return CompleteReducerResult(
-                    state=replace(state, status=SpeechRecognitionStatus.IDLE),
-                    actions=[],
-                )
+                return CompleteReducerResult(state=state, actions=[])
             # Forward the trigger's human-readable label (not its engine-specific
             # value, which for OpenWakeWord is a model stem like ``hey_jarvis_v0.1``)
             # to the assistant trigger source / mic-buffer metadata.
