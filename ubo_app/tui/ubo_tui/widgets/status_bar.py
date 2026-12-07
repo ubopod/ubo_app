@@ -163,8 +163,9 @@ class HeaderBar(Static):
                 indicators.append("[MIC]")
             header_icons = getattr(data, "header_icons", None)
             indicators.extend(
-                convert_status_icon(getattr(icon, "symbol", ""))
+                converted
                 for icon in getattr(header_icons, "items", None) or []
+                if (converted := convert_status_icon(getattr(icon, "symbol", "")))
             )
 
             try:

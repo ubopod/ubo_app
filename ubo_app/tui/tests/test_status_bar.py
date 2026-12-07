@@ -263,3 +263,35 @@ async def test_header_bar_shows_notification_sound_level() -> None:
         rendered = str(indicators.render())
 
     assert rendered == "[MIC] [SILENT]"
+
+
+@pytest.mark.asyncio
+async def test_header_bar_skips_empty_header_icon_symbols() -> None:
+    """Empty header icon symbols must not insert extra spaces."""
+    from textual.app import App
+    from textual.widgets import Label
+
+    from ubo_tui.widgets.status_bar import HeaderBar
+
+    class _App(App[None]):
+        def compose(self):  # type: ignore[no-untyped-def]
+            yield HeaderBar(id="header")
+
+        async def on_mount(self) -> None:
+            header = self.query_one("#header", HeaderBar)
+            header.update_data(
+                _StatusBarData(
+                    is_recording_audio=True,
+                    header_icons=_IconsContainer(
+                        items=[_Icon(symbol=""), _Icon(symbol="󰂛")],
+                    ),
+                ),
+            )
+            self.exit()
+
+    async with _App().run_test() as pilot:
+        await pilot.pause()
+        indicators = pilot.app.query_one("#header-indicators", Label)
+        rendered = str(indicators.render())
+
+    assert rendered == "[MIC] [SILENT]"
