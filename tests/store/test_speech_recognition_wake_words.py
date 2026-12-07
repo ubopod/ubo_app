@@ -1355,7 +1355,7 @@ def test_download_models_is_noop_while_downloading(
 
 
 def test_microwakeword_is_a_default_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fresh install knows the engine, disabled, so its menus render."""
+    """When persisted wake_engines is empty, microWakeWord is still present disabled."""
     ns = _load(monkeypatch)
     init = cast('type[BaseAction]', ns.reducer.__globals__['InitAction'])
     state = cast('SpeechRecognitionState', ns.reducer(None, init()))

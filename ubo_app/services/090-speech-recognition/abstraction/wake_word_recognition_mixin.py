@@ -63,14 +63,8 @@ class WakeWordRecognitionMixin(BaseSpeechRecognitionEngine, abc.ABC):
 
     @override
     async def report(self, result: str) -> None:
-        """Report recognized speech and queue any matching trigger's id."""
-        lowered = result.lower()
-        for trigger in self.triggers:
-            if trigger.value.lower() in lowered:
-                await self.woke_word_recognitions_queue.put(trigger.id)
-                break
-        else:
-            await super().report(result)
+        """Delegate text reporting; neural wake engines queue trigger ids directly."""
+        await super().report(result)
 
     @override
     def should_be_running(self) -> bool:
