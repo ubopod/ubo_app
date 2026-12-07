@@ -17,6 +17,7 @@ choppy. Microcontrollers can't handle them like that, for three reasons:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -42,6 +43,9 @@ LEAD_SECONDS = 0.5
 MISSING_CHUNK_GRACE_SECONDS = 0.3
 # Frames held for a client that can't keep up: about two minutes of TTS.
 MAX_PENDING_CHUNKS = 256
+# Cap tracked sequences so incomplete non-live streams (missing end sentinels)
+# cannot grow ``_sequences`` without bound.
+MAX_TRACKED_SEQUENCES = 64
 
 
 @dataclass(eq=False)
@@ -58,8 +62,15 @@ class _Sequence:
 
 def _split(sample: AudioSample) -> Iterator[AudioSample]:
     """Split a sample into pieces without cutting an audio frame in two."""
+    if (
+        not sample.data
+        or sample.channels <= 0
+        or sample.width <= 0
+        or sample.rate <= 0
+    ):
+        return
     align = sample.channels * sample.width
-    step = MAX_CHUNK_BYTES // align * align
+    step = max(align, MAX_CHUNK_BYTES // align * align)
     for offset in range(0, len(sample.data), step):
         yield AudioSample(
             data=sample.data[offset : offset + step],
@@ -80,6 +91,7 @@ class McuAudioSender:
         self._send = send
         self._sequences: dict[str, _Sequence] = {}
         self._changed = asyncio.Event()
+        self._pace_interrupt = asyncio.Event()
         # When the client will have played everything sent so far.
         self._played_until = 0.0
 
@@ -100,17 +112,26 @@ class McuAudioSender:
             if event.source == AudioSequenceSource.ASSISTANT_LIVE:
                 # The live pipeline only starts a new sequence when the previous
                 # answer was interrupted, so don't make the new one wait for it.
+                before = len(self._sequences)
                 self._sequences = {
                     id_: other
                     for id_, other in self._sequences.items()
                     if other.source != AudioSequenceSource.ASSISTANT_LIVE
                 }
+                if len(self._sequences) != before:
+                    self._pace_interrupt.set()
+            if len(self._sequences) >= MAX_TRACKED_SEQUENCES:
+                for stale_id, stale in list(self._sequences.items()):
+                    if not stale.pending:
+                        del self._sequences[stale_id]
+                        if len(self._sequences) < MAX_TRACKED_SEQUENCES:
+                            break
             sequence = self._sequences[event.id] = _Sequence(source=event.source)
 
         if event.index < sequence.head:
             # Already skipped. Playing it now would be out of order.
             return
-        if self.pending_count >= MAX_PENDING_CHUNKS:
+        if event.sample is not None and self.pending_count >= MAX_PENDING_CHUNKS:
             logger.warning(
                 'MCU client is too slow, dropping an audio chunk',
                 extra={'sequence_id': event.id, 'index': event.index},
@@ -123,6 +144,8 @@ class McuAudioSender:
         """Drop all unsent audio. The client drops what it already has."""
         self._sequences.clear()
         self._played_until = 0.0
+        self._pace_interrupt.set()
+        self._changed.set()
 
     async def run(self) -> None:
         """Send queued audio until cancelled."""
@@ -134,9 +157,12 @@ class McuAudioSender:
                 await self._send_piece(sequence, event, None)
                 continue
             for piece in _split(event.sample):
-                await asyncio.sleep(
-                    self._played_until - LEAD_SECONDS - time.monotonic(),
-                )
+                delay = self._played_until - LEAD_SECONDS - time.monotonic()
+                if delay > 0:
+                    self._pace_interrupt.clear()
+                    with contextlib.suppress(TimeoutError):
+                        async with asyncio.timeout(delay):
+                            await self._pace_interrupt.wait()
                 # Playback may have been stopped, or a new answer started.
                 if self._sequences.get(event.id) is not sequence:
                     break

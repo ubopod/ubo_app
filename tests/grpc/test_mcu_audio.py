@@ -249,6 +249,97 @@ async def test_pending_audio_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None
     assert device.sender.pending_count == 3
 
 
+async def test_end_marker_is_not_dropped_when_pending_queue_is_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Backpressure may drop audio chunks but must still accept the end sentinel."""
+    monkeypatch.setattr(mcu_audio, 'MAX_PENDING_CHUNKS', 2)
+    device = _Device()
+    device.sender.add(_event(0))
+    device.sender.add(_event(1))
+    device.sender.add(_event(2))  # dropped
+    device.sender.add(_event(3, is_end=True))  # must be kept
+
+    task = asyncio.create_task(device.sender.run())
+    try:
+        await device.wait_for(3)
+        await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert device.received[-1].sample is None
+    assert device.sender.sequence_count == 0
+
+
+async def test_clear_interrupts_active_pacing_sleep(
+    device: _Device,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``clear()`` must wake a long pacing sleep immediately for new audio."""
+    monkeypatch.setattr(mcu_audio, 'LEAD_SECONDS', 0.05)
+    # 8 kHz mono 16-bit: one 8 KB piece is ~0.51 s, pushing run() into a long sleep.
+    slow_sample = AudioSample(
+        data=b'\x00' * (MAX_CHUNK_BYTES * 2),
+        channels=1,
+        rate=8_000,
+        width=2,
+    )
+    device.sender.add(
+        AudioPlayAudioSequenceEvent(
+            id='slow',
+            index=0,
+            sample=slow_sample,
+            volume=1.0,
+            source=AudioSequenceSource.OTHER,
+        ),
+    )
+    await device.wait_for(1)
+    # Wait briefly so run() enters the ~0.46 s pacing sleep before piece 2.
+    await asyncio.sleep(0.02)
+
+    started = time.monotonic()
+    device.sender.clear()
+    device.sender.add(_event(0, sequence_id='urgent'))
+    await device.wait_for(2)
+
+    assert device.played[1] == ('urgent', 0)
+    assert time.monotonic() - started < 0.2
+
+
+async def test_malformed_zero_rate_sample_does_not_crash_sender(
+    device: _Device,
+) -> None:
+    """A zero-rate/zero-channel sample must be ignored, not crash the task."""
+    bad_sample = AudioSample(data=b'\x01\x02', channels=0, rate=0, width=0)
+    device.sender.add(
+        AudioPlayAudioSequenceEvent(
+            id='bad',
+            index=0,
+            sample=bad_sample,
+            volume=1.0,
+            source=AudioSequenceSource.OTHER,
+        ),
+    )
+    device.sender.add(_event(0, sequence_id='good'))
+    await device.wait_for(1)
+
+    assert device.played == [('good', 0)]
+
+
+async def test_stale_incomplete_non_live_sequences_are_evicted(
+    device: _Device,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Drained non-live sequences missing end markers must not grow unboundedly."""
+    monkeypatch.setattr(mcu_audio, 'MAX_TRACKED_SEQUENCES', 3)
+    for i in range(6):
+        device.sender.add(_event(0, sequence_id=f's{i}'))
+        await device.wait_for(i + 1)
+
+    assert device.sender.sequence_count <= 3
+
+
 class _Writer:
     """Collect the messages the server writes to the socket."""
 
