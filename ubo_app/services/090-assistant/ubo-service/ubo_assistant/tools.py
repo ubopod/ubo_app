@@ -67,6 +67,7 @@ class GatewaySession(ClientSession):
             read_timeout_seconds=GATEWAY_REQUEST_TIMEOUT_SECONDS,
         )
         self._on_session_lost = on_session_lost
+        self._session_lost_reported = False
 
     async def call_tool(
         self,
@@ -79,7 +80,11 @@ class GatewaySession(ClientSession):
         try:
             return await super().call_tool(name, arguments, *args, **kwargs)
         except MCPError as error:
-            if error.error.message in SESSION_LOST_MESSAGES:
+            if (
+                error.error.message in SESSION_LOST_MESSAGES
+                and not self._session_lost_reported
+            ):
+                self._session_lost_reported = True
                 self._on_session_lost()
             raise
 

@@ -285,7 +285,7 @@ class UboSwitchMixin(Generic[T]):
                     )
                 )
 
-    def _refresh_active_llm_tools(self) -> None:
+    def _refresh_active_llm_tools(self, *, update_messages: bool = True) -> None:
         """Re-run ``_update_llm_tools`` against the currently active LLM.
 
         No-op unless an LLM service is actually selected and active.
@@ -300,6 +300,7 @@ class UboSwitchMixin(Generic[T]):
             self._update_llm_tools(
                 service_id=self._current_service_id,
                 llm_service=cast('LLMService', active_service),
+                update_messages=update_messages,
             ),
         )
 
@@ -497,7 +498,11 @@ class UboSwitchMixin(Generic[T]):
             # The gateway ends every session when it restarts, and the tool
             # names it serves can change with the enabled set, so a dead
             # session needs a full re-registration rather than a retry.
-            on_gateway_session_lost=self._refresh_active_llm_tools,
+            # Keep ``update_messages=False`` because session loss happens
+            # mid-turn and pushing a fresh system message would wipe history.
+            on_gateway_session_lost=lambda: self._refresh_active_llm_tools(
+                update_messages=False,
+            ),
         )
         logger.info(
             'Combined tools ready {extra}',
@@ -520,9 +525,16 @@ class UboSwitchMixin(Generic[T]):
         *,
         service_id: str,
         llm_service: LLMService[Any],
+        update_messages: bool = True,
     ) -> None:
         """Update LLM tools and optionally messages."""
         async with self._mcp_tools_update_lock:
+            if (
+                self._current_service_id != service_id
+                or self.selected_service is not llm_service
+            ):
+                return
+
             tools_supported = self._check_tools_support(service_id)
             old_mcp_clients = self._mcp_clients
             new_mcp_clients: list[MCPClient] = []
@@ -548,18 +560,25 @@ class UboSwitchMixin(Generic[T]):
                     tools = NOT_GIVEN
                     tool_count = 0
 
-                system_message = _compose_system_message(
-                    self._system_prompt_watcher,
-                    include_tools=tools_supported,
-                )
+                if (
+                    self._current_service_id != service_id
+                    or self.selected_service is not llm_service
+                ):
+                    await self._close_mcp_clients(new_mcp_clients)
+                    return
 
-                await llm_service.queue_frame(
-                    LLMMessagesUpdateFrame(
-                        messages=[{'role': 'system', 'content': system_message}],
-                    ),
-                )
+                if update_messages:
+                    system_message = _compose_system_message(
+                        self._system_prompt_watcher,
+                        include_tools=tools_supported,
+                    )
+                    await llm_service.queue_frame(
+                        LLMMessagesUpdateFrame(
+                            messages=[{'role': 'system', 'content': system_message}],
+                        ),
+                    )
                 await llm_service.queue_frame(LLMSetToolsFrame(tools=tools))
-            except Exception:
+            except BaseException:
                 await self._close_mcp_clients(new_mcp_clients)
                 raise
 

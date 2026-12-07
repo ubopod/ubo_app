@@ -288,3 +288,26 @@ async def test_gateway_client_closes_transport_when_closed_from_another_task(
     # Close from a separate task, mirroring a subsequent refresh or cleanup().
     await asyncio.create_task(combined.mcp_clients[0].close())
     assert closed.is_set()
+
+
+async def test_terminated_session_reports_loss_only_once() -> None:
+    """Parallel tool calls against one dead session must trigger only one refresh."""
+    lost: list[None] = []
+
+    async with _fake_gateway('terminated') as (read_stream, write_stream):
+        session = GatewaySession(
+            read_stream,
+            write_stream,
+            on_session_lost=lambda: lost.append(None),
+        )
+        async with session:
+            await session.initialize()
+            results = await asyncio.gather(
+                session.call_tool(GATEWAY_TOOL, {}),
+                session.call_tool(GATEWAY_TOOL, {}),
+                session.call_tool(GATEWAY_TOOL, {}),
+                return_exceptions=True,
+            )
+
+    assert all(isinstance(result, MCPError) for result in results)
+    assert lost == [None]

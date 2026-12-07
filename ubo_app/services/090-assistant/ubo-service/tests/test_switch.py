@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import unittest
 from collections.abc import Callable
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.frames.frames import Frame, LLMMessagesUpdateFrame, LLMSetToolsFrame
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallHandler, LLMService
 from pipecat.services.settings import LLMSettings
 
 from ubo_assistant.switch import UboSwitchService
+from ubo_assistant.tools import CombinedTools
 from ubo_assistant.ubo_llm import GenericLLMProxy
 
 if TYPE_CHECKING:
@@ -64,6 +68,17 @@ class RecordingLLM(LLMService):
         """Initialize the fake LLM."""
         super().__init__(settings=LLMSettings())
         self.registered_functions: list[str | None] = []
+        self.queued_frames: list[Frame] = []
+
+    async def queue_frame(
+        self,
+        frame: Frame,
+        direction: FrameDirection = FrameDirection.DOWNSTREAM,
+        callback: Any = None,  # noqa: ANN401
+    ) -> None:
+        """Record queued frames instead of pushing through a pipeline."""
+        _ = direction, callback
+        self.queued_frames.append(frame)
 
     def register_function(
         self,
@@ -136,6 +151,106 @@ class SwitchTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(llm.registered_functions, ['draw_image'])  # noqa: PT009
         self.assertIs(proxy.service, llm)  # noqa: PT009
+
+    async def test_session_lost_refresh_preserves_conversation_history(self) -> None:
+        """Mid-turn tool refresh must push tools without resetting messages."""
+        llm = RecordingLLM()
+
+        class _LLMSwitcher(UboSwitchService[LLMService[Any]]):
+            def __init__(self) -> None:
+                self._services = {'openai': llm}
+                super().__init__(
+                    client=cast('UboRPCClient', FakeClient()),
+                    selector='state.assistant.selected_llm',
+                )
+
+            async def _get_combined_tools(
+                self,
+                llm_service: LLMService[Any],
+                *,
+                mcp_enabled: bool = True,
+            ) -> CombinedTools:
+                _ = llm_service, mcp_enabled
+                return CombinedTools(
+                    tools_schema=ToolsSchema(standard_tools=[]),
+                    mcp_clients=[],
+                )
+
+        switcher = _LLMSwitcher()
+        await switcher.set_selected_service('openai')
+        llm.queued_frames.clear()
+
+        await switcher._update_llm_tools(  # noqa: SLF001
+            service_id='openai',
+            llm_service=llm,
+            update_messages=False,
+        )
+
+        self.assertEqual(  # noqa: PT009
+            [type(frame) for frame in llm.queued_frames],
+            [LLMSetToolsFrame],
+        )
+        self.assertFalse(  # noqa: PT009
+            any(
+                isinstance(frame, LLMMessagesUpdateFrame)
+                for frame in llm.queued_frames
+            ),
+        )
+
+    async def test_stale_tool_update_after_provider_switch_is_discarded(self) -> None:
+        """Switching providers mid-connect must close the stale MCP client."""
+        llm_a = RecordingLLM()
+        llm_b = RecordingLLM()
+        started = asyncio.Event()
+        proceed = asyncio.Event()
+        closed_clients: list[object] = []
+
+        class _FakeMCPClient:
+            async def close(self) -> None:
+                closed_clients.append(self)
+
+        fake_client = _FakeMCPClient()
+
+        class _LLMSwitcher(UboSwitchService[LLMService[Any]]):
+            def __init__(self) -> None:
+                self._services = {'openai': llm_a, 'anthropic': llm_b}
+                super().__init__(
+                    client=cast('UboRPCClient', FakeClient()),
+                    selector='state.assistant.selected_llm',
+                )
+
+            async def _get_combined_tools(
+                self,
+                llm_service: LLMService[Any],
+                *,
+                mcp_enabled: bool = True,
+            ) -> CombinedTools:
+                _ = llm_service, mcp_enabled
+                started.set()
+                await proceed.wait()
+                return CombinedTools(
+                    tools_schema=ToolsSchema(standard_tools=[]),
+                    mcp_clients=[cast('Any', fake_client)],
+                )
+
+        switcher = _LLMSwitcher()
+        await switcher.set_selected_service('openai')
+        llm_a.queued_frames.clear()
+        update_task = asyncio.create_task(
+            switcher._update_llm_tools(  # noqa: SLF001
+                service_id='openai',
+                llm_service=llm_a,
+            ),
+        )
+        await started.wait()
+
+        await switcher.set_selected_service('anthropic')
+        proceed.set()
+        await update_task
+
+        self.assertEqual(llm_a.queued_frames, [])  # noqa: PT009
+        self.assertEqual(closed_clients, [fake_client])  # noqa: PT009
+        self.assertEqual(switcher._mcp_clients, [])  # noqa: PT009, SLF001
 
 
 if __name__ == '__main__':
