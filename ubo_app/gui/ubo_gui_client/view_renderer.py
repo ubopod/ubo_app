@@ -1370,6 +1370,19 @@ class ViewRenderer:
         from kivy.uix.label import Label
 
         layout = self.app.header_icons_layout
+        # The recording/replaying sign sits at the same edge: keep clear of it.
+        is_sign_visible = any(
+            getattr(self.app, name, None) in self.app.header_content.children
+            for name in ('recording_sign', 'replaying_sign')
+        )
+        signature = (
+            id(layout),
+            tuple((icon.symbol, icon.color) for icon in header_icons),
+            is_sign_visible,
+        )
+        if getattr(self, '_last_header_icons_signature', None) == signature:
+            return
+        self._last_header_icons_signature = signature
         layout.clear_widgets()
         for icon_data in header_icons:
             layout.add_widget(
@@ -1383,11 +1396,6 @@ class ViewRenderer:
                     markup=True,
                 ),
             )
-        # The recording/replaying sign sits at the same edge: keep clear of it.
-        is_sign_visible = any(
-            getattr(self.app, name, None) in self.app.header_content.children
-            for name in ('recording_sign', 'replaying_sign')
-        )
         layout.padding = (0, 0, dp(22) if is_sign_visible else 0, 0)
 
     def _render_recording_indicators(self, status_bar: StatusBarData) -> None:
