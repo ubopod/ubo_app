@@ -191,3 +191,50 @@ async def test_cancelling_stream_mic_signals_capture_stop(
     finally:
         manager._capture_stop.set()  # noqa: SLF001
         executor.shutdown(wait=True)
+
+
+async def test_overrun_logs_actual_capture_thread_read_gap(
+    capture_env: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``since_last_read_ms`` must reflect ALSA read timing, not queue drain."""
+    import time
+
+    manager = capture_env.manager
+    warnings: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        capture_env.module.logger,
+        'warning',
+        lambda _msg, *, extra=None: warnings.append(extra or {}),
+    )
+    done = threading.Event()
+
+    class _OverrunPCM:
+        def __init__(self) -> None:
+            self.step = 0
+
+        def read(self) -> tuple[int, bytes]:
+            self.step += 1
+            if self.step == 1:
+                return 1, b'\x01'
+            if self.step == 2:
+                time.sleep(0.12)
+                return -32, b''
+            done.set()
+            manager._capture_stop.wait(timeout=5)  # noqa: SLF001
+            return 0, b''
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        reader = manager._alsa_capture_reader(_OverrunPCM(), executor)  # noqa: SLF001
+        assert await asyncio.to_thread(done.wait, 5)
+        length, data, _channels = await asyncio.wait_for(reader(), timeout=5)
+        assert (length, data) == (1, b'\x01')
+    finally:
+        manager._capture_stop.set()  # noqa: SLF001
+        executor.shutdown(wait=True)
+
+    assert len(warnings) == 1
+    assert warnings[0]['error_code'] == -32
+    assert isinstance(warnings[0]['since_last_read_ms'], int)
+    assert warnings[0]['since_last_read_ms'] >= 100

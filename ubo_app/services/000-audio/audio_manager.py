@@ -706,20 +706,7 @@ class AudioManager:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(_enqueue, item)
 
-        def capture() -> None:
-            try:
-                while not self._capture_stop.is_set():
-                    try:
-                        result = input_audio.read()
-                    except Exception as exception:  # noqa: BLE001
-                        _post(exception)
-                        return
-                    _post(result)
-            finally:
-                # Wake ``stream_mic`` if ``_capture_stop`` ended the loop.
-                _post(None)
-
-        read_executor.submit(capture)
+        read_executor.submit(self._run_alsa_capture_loop, input_audio, _post)
 
         async def read_audio_chunk() -> tuple[int, bytes, int]:
             result = await chunks.get()
@@ -731,11 +718,46 @@ class AudioManager:
 
         return read_audio_chunk
 
+    def _run_alsa_capture_loop(
+        self,
+        input_audio: alsaaudio.PCM,
+        post: Callable[[tuple[int, bytes] | BaseException | None], None],
+    ) -> None:
+        """Continuously read ALSA capture chunks and post them to the event loop."""
+        last_read_time = time.monotonic()
+        try:
+            while not self._capture_stop.is_set():
+                try:
+                    length, data = input_audio.read()
+                except Exception as exception:  # noqa: BLE001
+                    post(exception)
+                    return
+                now = time.monotonic()
+                if length < 0:
+                    # pyalsaaudio reports an overrun as -EPIPE and re-prepares
+                    # the stream, discarding everything ALSA had buffered: the
+                    # audio since the last read is gone and the stream splices.
+                    logger.warning(
+                        'Audio - Capture overrun, buffered audio was discarded',
+                        extra={
+                            'error_code': length,
+                            'since_last_read_ms': round(
+                                (now - last_read_time) * 1000,
+                            ),
+                        },
+                    )
+                    continue
+                if length > 0:
+                    last_read_time = now
+                post((length, data))
+        finally:
+            # Wake ``stream_mic`` if ``_capture_stop`` ended the loop.
+            post(None)
+
     async def stream_mic(self) -> None:
         """Stream audio from the microphone to the store."""
         read_audio_chunk = await self._initialize_input_reader()
         event_loop = get_event_loop()
-        last_read_time = event_loop.time()
 
         try:
             while not self._is_closed:
@@ -748,21 +770,7 @@ class AudioManager:
                     read_audio_chunk = await self._initialize_input_reader()
                     continue
                 else:
-                    if length < 0:
-                        # pyalsaaudio reports an overrun as -EPIPE and re-prepares
-                        # the stream, discarding everything ALSA had buffered: the
-                        # audio since the last read is gone and the stream splices.
-                        logger.warning(
-                            'Audio - Capture overrun, buffered audio was discarded',
-                            extra={
-                                'error_code': length,
-                                'since_last_read_ms': round(
-                                    (event_loop.time() - last_read_time) * 1000,
-                                ),
-                            },
-                        )
                     if length > 0:
-                        last_read_time = event_loop.time()
                         data_speech_recognition = np.frombuffer(data, dtype=np.int16)
                         data_speech_recognition = data_speech_recognition.reshape(
                             -1,
