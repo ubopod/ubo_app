@@ -90,3 +90,33 @@ def test_fit_text_syncs_font_size_when_zero_width_or_empty_text(
     )
     assert empty_text.fitted_text_font_size == 22
     assert calls == []
+
+
+def test_property_updates_coalesce_fit_text_via_clock_trigger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multiple synchronous property updates must coalesce into one refit pass."""
+    from kivy.clock import Clock
+
+    fit_calls = 0
+    original_fit = status_module.StatusRenderPage._fit_text  # noqa: SLF001
+
+    def _fit_text(self: status_module.StatusRenderPage, *args: object) -> None:
+        nonlocal fit_calls
+        fit_calls += 1
+        original_fit(self, *args)
+
+    monkeypatch.setattr(status_module.StatusRenderPage, '_fit_text', _fit_text)
+    monkeypatch.setattr(status_module, '_text_height', lambda *_args: 20.0)
+
+    page = status_module.StatusRenderPage()
+    fit_calls = 0
+
+    page.size = (240, 240)
+    page.icon = 'ICON'
+    page.text = 'Updated text'
+    page.text_font_size = 28
+    assert fit_calls == 0
+
+    Clock.tick_draw()
+    assert fit_calls == 1

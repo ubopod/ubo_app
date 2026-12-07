@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pathlib
 
+from kivy.clock import Clock
 from kivy.core.text import Label as CoreLabel
 from kivy.lang.builder import Builder
 from kivy.metrics import dp
@@ -40,14 +41,17 @@ class StatusRenderPage(UboPageWidget):
     def __init__(self: StatusRenderPage, **kwargs: object) -> None:
         """Refit the text whenever its content or the available space changes."""
         super().__init__(**kwargs)
+        # Coalesce bursts of property updates (size, text, icon, padding, etc.)
+        # into a single pre-draw pass before the next frame renders.
+        self._trigger_fit = Clock.create_trigger(self._fit_text, -1)
         self.bind(
-            size=self._fit_text,
-            text=self._fit_text,
-            icon=self._fit_text,
-            icon_size=self._fit_text,
-            text_font_size=self._fit_text,
-            padding_top=self._fit_text,
-            padding_bottom=self._fit_text,
+            size=self._trigger_fit,
+            text=self._trigger_fit,
+            icon=self._trigger_fit,
+            icon_size=self._trigger_fit,
+            text_font_size=self._trigger_fit,
+            padding_top=self._trigger_fit,
+            padding_bottom=self._trigger_fit,
         )
         self._fit_text()
 
