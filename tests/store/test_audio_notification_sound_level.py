@@ -137,3 +137,27 @@ def test_set_level_updates_state() -> None:
     )
 
     assert state.notification_sound_level == ns.audio.NotificationSoundLevel.SILENT
+
+
+def test_audio_menu_rebuilds_do_not_reregister_action_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Menu builders should only dispatch menu updates; handlers register once."""
+    from unittest.mock import MagicMock
+
+    (output_menu,) = load_service_modules(SERVICE_PATH, 'output_menu')
+    register_calls: list[str] = []
+    monkeypatch.setattr(
+        output_menu,
+        'register_action',
+        lambda action_id, *_args, **_kwargs: register_calls.append(action_id),
+    )
+    monkeypatch.setattr(output_menu, 'store', MagicMock())
+    monkeypatch.setattr(output_menu, 'build_selection_menu', MagicMock())
+
+    output_menu.build_output_menu((next(iter(output_menu.AudioOutput)), True))
+    output_menu.build_notification_sounds_menu(
+        output_menu.NotificationSoundLevel.ALL,
+    )
+
+    assert register_calls == []

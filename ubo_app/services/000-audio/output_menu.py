@@ -15,7 +15,7 @@ from constants import (
     AUDIO_SETTINGS_MENU_ID,
 )
 
-from ubo_app.store.core.action_registry import register_action
+from ubo_app.store.core.action_registry import register_action, unregister_action
 from ubo_app.store.core.types import (
     MenuItemData,
     RegisterSettingAppAction,
@@ -45,12 +45,14 @@ _TOGGLE_AUTO_SWITCH_ACTION = 'audio:toggle_lineout_auto_switch'
 _SET_SOUND_LEVEL_ACTION_PREFIX = 'audio:set_notification_sound_level'
 
 
-def _register_action_handlers() -> None:
+def _register_action_handlers() -> list[str]:
     """Register the handlers the menu items dispatch through.
 
     State cannot carry callables across the gRPC boundary, so items reference
-    handlers by `action_id` instead.
+    handlers by `action_id` instead. Returns the registered action IDs for
+    teardown.
     """
+    action_ids: list[str] = []
     for output in AudioOutput:
 
         def _make_handler(target: AudioOutput) -> Callable[[], None]:
@@ -59,11 +61,9 @@ def _register_action_handlers() -> None:
 
             return _handler
 
-        register_action(
-            f'{_SELECT_ACTION_PREFIX}:{output.value}',
-            _make_handler(output),
-            allow_reregister=True,
-        )
+        action_id = f'{_SELECT_ACTION_PREFIX}:{output.value}'
+        register_action(action_id, _make_handler(output), allow_reregister=True)
+        action_ids.append(action_id)
 
     @store.with_state(lambda state: state.audio.is_lineout_auto_switch_enabled)
     def _toggle_auto_switch(is_enabled: bool) -> None:  # noqa: FBT001
@@ -74,6 +74,7 @@ def _register_action_handlers() -> None:
         _toggle_auto_switch,
         allow_reregister=True,
     )
+    action_ids.append(_TOGGLE_AUTO_SWITCH_ACTION)
 
     for level in NotificationSoundLevel:
 
@@ -85,11 +86,11 @@ def _register_action_handlers() -> None:
 
             return _handler
 
-        register_action(
-            f'{_SET_SOUND_LEVEL_ACTION_PREFIX}:{level.value}',
-            _make_level_handler(level),
-            allow_reregister=True,
-        )
+        action_id = f'{_SET_SOUND_LEVEL_ACTION_PREFIX}:{level.value}'
+        register_action(action_id, _make_level_handler(level), allow_reregister=True)
+        action_ids.append(action_id)
+
+    return action_ids
 
 
 def _checkbox(*, is_on: bool) -> tuple[str, str | None]:
@@ -126,7 +127,6 @@ def build_audio_main_menu() -> None:
 def build_output_menu(selection: tuple[AudioOutput, bool]) -> None:
     """Build the Speakers menu: the four outputs plus the auto-switch toggle."""
     selected_output, is_auto_switch_enabled = selection
-    _register_action_handlers()
 
     def _output_item(output: AudioOutput) -> MenuItemData:
         icon, background_color = _checkbox(is_on=output == selected_output)
@@ -164,7 +164,6 @@ def build_output_menu(selection: tuple[AudioOutput, bool]) -> None:
 
 def build_notification_sounds_menu(selected_level: NotificationSoundLevel) -> None:
     """Build the Notification sounds menu: one item per level."""
-    _register_action_handlers()
     build_selection_menu(
         options=tuple(
             (
@@ -215,6 +214,7 @@ def register_output_menu() -> Callable[[], None]:
         ),
     )
 
+    registered_action_ids = _register_action_handlers()
     build_audio_main_menu()
 
     # Rebuilt whenever the selection or the toggle changes, so the checkmarks
@@ -233,5 +233,7 @@ def register_output_menu() -> Callable[[], None]:
         rebuild_on_change.unsubscribe()
         rebuild_sound_level_menu.unsubscribe()
         unregister_matcher()
+        for action_id in registered_action_ids:
+            unregister_action(action_id)
 
     return unregister
