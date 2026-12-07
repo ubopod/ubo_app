@@ -105,6 +105,8 @@ REPLACED_MODELS = {
         AssistantLLMName.OPENROUTER,
         'anthropic/claude-haiku-4-5',
     ): 'anthropic/claude-haiku-5.5',
+    # Returns 404 model_not_found on Model Studio's international endpoint.
+    (AssistantLLMName.QWEN, 'qwen-turbo'): 'qwen3.8-flash',
 }
 
 

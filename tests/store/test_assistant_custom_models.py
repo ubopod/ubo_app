@@ -213,6 +213,20 @@ def test_corrupt_saved_custom_models_fall_back_safely(raw: str) -> None:
     assert _load_custom_llm_models(raw) == ()
 
 
+def test_qwen_curated_models_and_migration_replace_qwen_turbo() -> None:
+    """``qwen-turbo`` 404s on international Model Studio; offer/migrate to 3.8-flash."""
+    from ubo_app.engines.qwen import QwenEngine
+    from ubo_app.store.services.assistant import (
+        AssistantLLMName,
+        _load_selected_models,
+    )
+
+    assert 'qwen-turbo' not in QwenEngine.CURATED_MODELS
+    assert 'qwen3.8-flash' in QwenEngine.CURATED_MODELS
+    migrated = _load_selected_models('{"qwen": "qwen-turbo"}')
+    assert migrated[AssistantLLMName.QWEN] == 'qwen3.8-flash'
+
+
 @pytest.mark.parametrize('custom_models', [None, (), ('a', 'b')])
 def test_custom_models_survive_the_wire(
     custom_models: tuple[str, ...] | None,
