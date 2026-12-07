@@ -429,6 +429,24 @@ def _monkeypatch_simpleaudio() -> None:
     )
 
 
+async def _mock_send_command(
+    command: str = '',
+    *_: object,
+    has_output: bool = False,
+    has_output_stream: bool = False,
+) -> object:
+    """Stand-in for ``ubo_app.utils.server.send_command`` in tests."""
+    from ubo_app.store.services.ethernet import NetState
+
+    # A stream (`has_output_stream`) is never available here: `None` is what
+    # the real `send_command` returns when it can't reach the server.
+    if has_output_stream:
+        return None
+    if has_output:
+        return {'connection': NetState.CONNECTED}.get(command, 'done')
+    return 0
+
+
 @pytest.fixture
 def mock_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Mock external resources."""
@@ -445,7 +463,6 @@ def mock_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     import ubo_app.utils.network
     import ubo_app.utils.serializer
     import ubo_app.utils.server
-    from ubo_app.store.services.ethernet import NetState
     from ubo_app.store.update_manager import (
         installed_versions as update_manager_installed_versions,
     )
@@ -466,15 +483,7 @@ def mock_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         ubo_app.utils.server,
         'send_command',
-        # A stream (`has_output_stream`) is never available here: `None` is what
-        # the real `send_command` returns when it can't reach the server.
-        lambda command, *_, has_output=False, has_output_stream=False: None
-        if has_output_stream
-        else Fake(
-            _Fake__await_value={'connection': NetState.CONNECTED}.get(command, 'done')
-            if has_output
-            else 0,  # python-fake will ignore `await_value` if it is `None`
-        ),
+        _mock_send_command,
     )
     monkeypatch.setattr(
         ubo_app.utils.network,

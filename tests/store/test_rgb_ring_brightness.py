@@ -275,3 +275,16 @@ def test_led_pulse_remains_visible_at_dark_room_min_pwm(
     assert (1, 1, 1) in frames
     assert frames[0] == (0, 0, 0)
     assert frames[-1] == (0, 0, 0)
+
+
+async def test_mock_environment_send_command_stream_is_awaitable_none() -> None:
+    """``send_command(..., has_output_stream=True)`` must await to ``None``."""
+    from tests.fixtures.mock_environment import _mock_send_command
+    from ubo_app.store.services.ethernet import NetState
+
+    assert await _mock_send_command('led', 'watch', has_output_stream=True) is None
+    assert await _mock_send_command('connection', has_output=True) == (
+        NetState.CONNECTED
+    )
+    assert await _mock_send_command('other', has_output=True) == 'done'
+    assert await _mock_send_command('other') == 0
