@@ -35,7 +35,31 @@ import { parseColoredIcon } from "../utils/color-markup";
  * would vanish on the light theme, so white follows the theme's text colour.
  */
 function themeColor(color: string | undefined): string | undefined {
-  return color && /^(white|#fff|#ffffff)$/i.test(color) ? "text.primary" : color;
+  const trimmed = color?.trim();
+  return trimmed && /^(white|#fff|#ffffff|#ffffffff)$/i.test(trimmed)
+    ? "text.primary"
+    : trimmed || undefined;
+}
+
+function renderStatusIcon(
+  icon: { symbol?: string; color?: string },
+  key: string,
+  fallbackColor: string,
+) {
+  const parsed = parseColoredIcon(icon.symbol ?? "");
+  return (
+    <Typography
+      key={key}
+      sx={{
+        fontFamily: "ArimoNerdFont",
+        fontSize: 18,
+        color: themeColor(parsed.color || icon.color) || fallbackColor,
+        lineHeight: 1,
+      }}
+    >
+      {parsed.icon}
+    </Typography>
+  );
 }
 
 interface StatusBarProps {
@@ -87,39 +111,12 @@ export function StatusBar({ data, store }: StatusBarProps) {
       {/* Status icons */}
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flex: 1 }}>
         {/* Header icons (e.g. notification sound level) lead the strip. */}
-        {headerIcons.map((icon, index) => {
-          const parsed = parseColoredIcon(icon.symbol ?? "");
-          return (
-            <Typography
-              key={`header-${index}`}
-              sx={{
-                fontFamily: "ArimoNerdFont",
-                fontSize: 18,
-                color: themeColor(parsed.color || icon.color) || "text.primary",
-                lineHeight: 1,
-              }}
-            >
-              {parsed.icon}
-            </Typography>
-          );
-        })}
-        {icons.map((icon, index) => {
-          const parsed = parseColoredIcon(icon.symbol ?? "");
-          return (
-            <Typography
-              key={index}
-              sx={{
-                fontFamily: "ArimoNerdFont",
-                fontSize: 18,
-                color:
-                  themeColor(parsed.color || icon.color) || "text.secondary",
-                lineHeight: 1,
-              }}
-            >
-              {parsed.icon}
-            </Typography>
-          );
-        })}
+        {headerIcons.map((icon, index) =>
+          renderStatusIcon(icon, `header-${index}`, "text.primary"),
+        )}
+        {icons.map((icon, index) =>
+          renderStatusIcon(icon, String(index), "text.secondary"),
+        )}
         {data?.isRecordingAudio && (
           <FiberManualRecord sx={{ fontSize: 14, color: "error.main" }} />
         )}
