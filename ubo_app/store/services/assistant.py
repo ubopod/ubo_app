@@ -195,6 +195,7 @@ def _load_system_prompts(value: str) -> tuple[SystemPrompt, ...]:
     if not isinstance(entries, list):
         return ()
     prompts: list[SystemPrompt] = []
+    seen_ids: set[str] = {DEFAULT_SYSTEM_PROMPT_ID}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -204,9 +205,11 @@ def _load_system_prompts(value: str) -> tuple[SystemPrompt, ...]:
         if (
             isinstance(id_, str)
             and id_
+            and id_ not in seen_ids
             and isinstance(label, str)
             and isinstance(content, str)
         ):
+            seen_ids.add(id_)
             prompts.append(
                 SystemPrompt(
                     id=id_,
@@ -1751,7 +1754,7 @@ class AssistantState(Immutable):
     # composed prompt. Its text isn't mirrored here — the core can't import the
     # subprocess package — so only the flag crosses the boundary.
     is_default_system_prompt_enabled: bool = field(
-        default=read_from_persistent_store(
+        default_factory=lambda: read_from_persistent_store(
             'assistant:is_default_system_prompt_enabled',
             default=True,
         ),

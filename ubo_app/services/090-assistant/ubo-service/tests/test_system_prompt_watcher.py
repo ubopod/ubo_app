@@ -67,7 +67,7 @@ class SystemPromptCompositionTests(unittest.TestCase):
 
         self.assertEqual(  # noqa: PT009
             watcher.compose(include_tools=False),
-            DEFAULT_SYSTEM_MESSAGE,
+            DEFAULT_SYSTEM_MESSAGE.strip(),
         )
 
     def test_tools_message_appended_only_when_requested(self) -> None:
@@ -76,7 +76,7 @@ class SystemPromptCompositionTests(unittest.TestCase):
 
         self.assertEqual(  # noqa: PT009
             watcher.compose(include_tools=True),
-            f'{DEFAULT_SYSTEM_MESSAGE}\n\n{DEFAULT_TOOLS_MESSAGE}',
+            f'{DEFAULT_SYSTEM_MESSAGE.strip()}\n\n{DEFAULT_TOOLS_MESSAGE.strip()}',
         )
 
     def test_custom_prompt_follows_the_builtin(self) -> None:
@@ -87,7 +87,7 @@ class SystemPromptCompositionTests(unittest.TestCase):
 
         self.assertEqual(  # noqa: PT009
             watcher.compose(include_tools=False),
-            f'{DEFAULT_SYSTEM_MESSAGE}\n\nAnswer like a pirate.',
+            f'{DEFAULT_SYSTEM_MESSAGE.strip()}\n\nAnswer like a pirate.',
         )
 
     def test_disabled_default_leaves_only_the_custom_prompt(self) -> None:
@@ -109,7 +109,7 @@ class SystemPromptCompositionTests(unittest.TestCase):
 
         self.assertEqual(  # noqa: PT009
             watcher.compose(include_tools=False),
-            DEFAULT_SYSTEM_MESSAGE,
+            DEFAULT_SYSTEM_MESSAGE.strip(),
         )
 
     def test_subscribers_notified_only_on_change(self) -> None:

@@ -51,16 +51,17 @@ class SystemPromptWatcher:
         ``include_tools`` appends the tool-usage instructions; providers that
         don't support tools get the prompt without them.
         """
-        parts = [DEFAULT_SYSTEM_MESSAGE] if self._is_default_enabled else []
+        default_message = DEFAULT_SYSTEM_MESSAGE.strip()
+        parts = [default_message] if self._is_default_enabled else []
         if self._custom.strip():
             parts.append(self._custom.strip())
         if not parts:
             # The user disabled the default and enabled nothing else. An empty
             # system message makes some providers behave erratically, so fall
             # back rather than send nothing.
-            parts = [DEFAULT_SYSTEM_MESSAGE]
+            parts = [default_message]
         if include_tools:
-            parts.append(DEFAULT_TOOLS_MESSAGE)
+            parts.append(DEFAULT_TOOLS_MESSAGE.strip())
         return '\n\n'.join(parts)
 
     def subscribe(self, callback: Callable[[], None]) -> Callable[[], None]:

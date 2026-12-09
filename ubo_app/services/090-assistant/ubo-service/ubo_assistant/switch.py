@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 from loguru import logger
 from pipecat.frames.frames import (
     Frame,
-    LLMMessagesUpdateFrame,
+    LLMMessagesTransformFrame,
     LLMSetToolsFrame,
     ManuallySwitchServiceFrame,
     StartFrame,
@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from betterproto.lib.google.protobuf import StringValue
+    from pipecat.processors.aggregators.llm_context import LLMContextMessage
     from pipecat.services.mcp_service import MCPClient
     from ubo_bindings.client import UboRPCClient
     from ubo_bindings.ubo.v1 import LocationInfo, WeatherCondition
@@ -61,8 +62,26 @@ def _compose_system_message(
     if watcher is not None:
         return watcher.compose(include_tools=include_tools)
     if include_tools:
-        return DEFAULT_SYSTEM_MESSAGE + DEFAULT_TOOLS_MESSAGE
-    return DEFAULT_SYSTEM_MESSAGE
+        return f'{DEFAULT_SYSTEM_MESSAGE.strip()}\n\n{DEFAULT_TOOLS_MESSAGE.strip()}'
+    return DEFAULT_SYSTEM_MESSAGE.strip()
+
+
+def _build_system_message_transform_frame(
+    system_message: str,
+) -> LLMMessagesTransformFrame:
+    """Build a frame that replaces only the system message in LLMContext."""
+
+    def _replace_system_message(
+        messages: list[LLMContextMessage],
+    ) -> list[LLMContextMessage]:
+        non_system = [
+            message
+            for message in messages
+            if not (isinstance(message, dict) and message.get('role') == 'system')
+        ]
+        return [{'role': 'system', 'content': system_message}, *non_system]
+
+    return LLMMessagesTransformFrame(transform=_replace_system_message)
 
 
 class UboNoopService(FrameProcessor):
@@ -277,13 +296,33 @@ class UboSwitchMixin(Generic[T]):
             self._setup_device_commands_autorun()
             self._setup_localization_autorun()
             if self._system_prompt_watcher is not None:
-                # Re-push the system message when the user enables, edits or
-                # disables a prompt, so a mid-conversation change takes effect.
+                # Re-push only the system message when the user enables, edits
+                # or disables a prompt, so a mid-conversation change takes
+                # effect without reconnecting MCP tools or wiping history.
                 self._unsubscribe_system_prompt = (
                     self._system_prompt_watcher.subscribe(
-                        self._refresh_active_llm_tools,
+                        self._refresh_active_llm_system_prompt,
                     )
                 )
+
+    def _refresh_active_llm_system_prompt(self) -> None:
+        """Push the updated system message to the active LLM without touching tools."""
+        if self._current_service_id is None:
+            return
+        native_switcher = cast('ServiceSwitcher', self)
+        active_service = native_switcher.strategy.active_service
+        if not isinstance(active_service, LLMService):
+            return
+        system_message = _compose_system_message(
+            self._system_prompt_watcher,
+            include_tools=self._check_tools_support(self._current_service_id),
+        )
+        llm_service = cast('LLMService', active_service)
+        native_switcher.create_task(
+            llm_service.queue_frame(
+                _build_system_message_transform_frame(system_message),
+            ),
+        )
 
     def _refresh_active_llm_tools(self, *, update_messages: bool = True) -> None:
         """Re-run ``_update_llm_tools`` against the currently active LLM.
@@ -573,9 +612,7 @@ class UboSwitchMixin(Generic[T]):
                         include_tools=tools_supported,
                     )
                     await llm_service.queue_frame(
-                        LLMMessagesUpdateFrame(
-                            messages=[{'role': 'system', 'content': system_message}],
-                        ),
+                        _build_system_message_transform_frame(system_message),
                     )
                 await llm_service.queue_frame(LLMSetToolsFrame(tools=tools))
             except BaseException:
