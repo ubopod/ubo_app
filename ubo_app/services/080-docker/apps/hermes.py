@@ -1,4 +1,4 @@
-"""Hermes Agent + Dashboard + WebUI Docker composition."""
+"""Hermes Agent + built-in Webapp Docker composition."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ import secrets as py_secrets
 from enum import StrEnum
 from typing import TYPE_CHECKING, NamedTuple
 
-import aiohttp
 import dotenv
+import yaml
 
+from apps._compose import render_compose
+from apps._port_binding import LOOPBACK_IP
 from apps._registry import COMPOSITIONS_PATH, ContainerEntry
 from ubo_app.constants import CONFIG_PATH
 from ubo_app.constants.assistant import (
@@ -67,6 +69,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
+    from apps._compose import ComposeValue
     from ubo_app.store.core.types import StackItemType
     from ubo_app.store.ubo_actions import BasicType
 
@@ -76,32 +79,29 @@ if TYPE_CHECKING:
     ]
 
 HERMES_COMPOSITION_ID = 'hermes'
-# The `hermes` user inside the images. The WebUI container chowns the shared
-# state directory to it on start, so anything we create in there has to end up
-# owned by it too.
+HERMES_IMAGE = 'nousresearch/hermes-agent:latest'
+# Fallback UID/GID matching the `hermes` user baked into the official image
+# when ubo runs as root (upstream's `stage2-hook.sh` rejects UID/GID 0).
 HERMES_CONTAINER_UID = 10000
 HERMES_CONTAINER_GID = 10000
+_MIN_VALID_ID = 1
+_MAX_VALID_ID = 65534
 # Persistent host directory for all Hermes state, kept outside the composition
 # directory so neither `docker compose down -v` nor the composition-directory
 # removal on uninstall can destroy it. This decouples config/skills/sessions/
 # memories/API keys from the disposable Docker image.
 HERMES_DATA_PATH = CONFIG_PATH / 'hermes-data'
-HERMES_COMPOSE_URL = (
-    'https://raw.githubusercontent.com/nesquena/hermes-webui'
-    '/master/docker-compose.three-container.yml'
-)
 HERMES_GATEWAY_PORT = 8642
-HERMES_DASHBOARD_PORT = 9119
-HERMES_WEBUI_PORT = 8787
+HERMES_WEBAPP_PORT = 9120
 HERMES_API_SERVER_KEY_SECRET = 'hermes_api_server_key'  # noqa: S105
 
-# Dashboard sign-in credentials. Since the June 2026 Hermes hardening the
-# dashboard refuses to start on a non-loopback bind unless an auth provider is
-# registered, and `--insecure` is a no-op that can no longer bypass the gate.
-# The container always binds 0.0.0.0 internally — that is what makes the
-# published port reachable at all — so the gate engages regardless of whether
-# the *host* side is bound to loopback or to the LAN. Credentials are therefore
-# mandatory in both modes, not only when "Expose to LAN" is on.
+# Webapp sign-in credentials. The gateway refuses to serve the Webapp on a
+# non-loopback bind unless an auth provider is registered. Inside Docker the
+# Webapp must bind 0.0.0.0 so the published port is reachable at all, so the
+# gate engages regardless of whether the *host* side is bound to loopback or
+# to the LAN. Credentials are therefore mandatory in both modes, not only when
+# "Expose to LAN" is on. Secret IDs keep their historical `hermes_dashboard_*`
+# names so existing installs preserve their stored credentials on upgrade.
 HERMES_DASHBOARD_USERNAME_SECRET = 'hermes_dashboard_username'  # noqa: S105
 HERMES_DASHBOARD_PASSWORD_SECRET = 'hermes_dashboard_password'  # noqa: S105
 HERMES_DASHBOARD_SESSION_SECRET = 'hermes_dashboard_session_secret'  # noqa: S105
@@ -176,96 +176,128 @@ HERMES_LLM_PROVIDER_SECRET_KEYS = (
 # ---------------------------------------------------------------------------
 
 
-def _patch_compose(content: str) -> str:
-    """Patch the upstream compose file for headless Ubo deployment.
+def _hermes_runtime_ids() -> tuple[int, int]:
+    """Return ``(uid, gid)`` for the container's ``hermes`` user.
 
-    Convert the named ``hermes-home`` volume and the ``/workspace`` bind mount
-    into host bind mounts under ``HERMES_DATA_PATH`` (which lives outside the
-    composition directory). This decouples all Hermes state — config, skills,
-    sessions, memories, API keys — from the Docker image so it survives
-    ``docker compose down -v`` and an app delete/reinstall.
+    Matches the host process so files written under ``HERMES_DATA_PATH`` stay
+    readable/writable by ``ubo-app`` (e.g. ``config.yaml`` and ``.env``).
+    Upstream's ``stage2-hook.sh`` rejects UID/GID 0, so fall back to the image
+    build UID/GID (10000) when running as root.
+    """
+    uid = os.getuid()
+    gid = os.getgid()
+    return (
+        uid if _MIN_VALID_ID <= uid <= _MAX_VALID_ID else HERMES_CONTAINER_UID,
+        gid if _MIN_VALID_ID <= gid <= _MAX_VALID_ID else HERMES_CONTAINER_GID,
+    )
 
-    Regexes (not literal strings) are used so the patch keeps working when the
-    upstream compose renames the in-container mount targets. The
-    ``hermes-agent-src`` volume is left untouched: it is image-derived source
-    code, not user data.
+
+def _hermes_service() -> dict[str, ComposeValue]:
+    """Build the single-container Hermes Agent + Webapp Compose service.
+
+    Uses the official ``nousresearch/hermes-agent:latest`` image, which ships
+    both the gateway API (``8642``) and the built-in browser Webapp (``9120``,
+    the replacement for the deprecated standalone ``hermes dashboard``).
+    Mounting persistent state at ``/opt/data`` matches the image's default
+    ``HERMES_HOME`` and ``HERMES_WRITE_SAFE_ROOT`` with no path overrides.
     """
     data_path = HERMES_DATA_PATH / 'data'
     workspace_path = HERMES_DATA_PATH / 'workspace'
-    # Point every `hermes-home:<target>` mount at the same shared host dir,
-    # preserving the container-side path so all three containers keep sharing
-    # state (agent/dashboard at /opt/data, webui at /home/hermeswebui/.hermes).
-    patched = re.sub(
-        r'- hermes-home:(\S+)',
-        rf'- {data_path}:\1',
-        content,
+    return {
+        'image': HERMES_IMAGE,
+        'container_name': 'hermes-agent',
+        'command': ['gateway', 'run'],
+        'restart': 'unless-stopped',
+        'ports': [
+            # Loopback-only by default; `apply_compose_port_binding` strips
+            # `127.0.0.1:` when the user toggles "Expose to LAN".
+            f'{LOOPBACK_IP}:{HERMES_GATEWAY_PORT}:{HERMES_GATEWAY_PORT}',
+            f'{LOOPBACK_IP}:{HERMES_WEBAPP_PORT}:{HERMES_WEBAPP_PORT}',
+        ],
+        'volumes': [
+            f'{data_path}:/opt/data',
+            f'{workspace_path}:/workspace',
+        ],
+        'environment': [
+            'HERMES_UID=${HERMES_UID}',
+            'HERMES_GID=${HERMES_GID}',
+            'API_SERVER_ENABLED=true',
+            'API_SERVER_HOST=0.0.0.0',
+            'API_SERVER_KEY=${API_SERVER_KEY}',
+            'GATEWAY_ALLOW_ALL_USERS=true',
+        ],
+        'logging': {
+            'driver': 'json-file',
+            'options': {
+                'max-size': '10m',
+                'max-file': '1',
+            },
+        },
+    }
+
+
+def _write_hermes_compose(composition_path: Path) -> None:
+    """Render Hermes' single-container ``docker-compose.yml``."""
+    compose: dict[str, ComposeValue] = {
+        'services': {
+            'hermes-agent': _hermes_service(),
+        },
+    }
+    composition_path.joinpath('docker-compose.yml').write_text(
+        render_compose(compose),
     )
-    # Redirect whatever is bind-mounted at /workspace to our persistent dir,
-    # regardless of the upstream source expression (e.g. ~/workspace or
-    # ${HERMES_WORKSPACE:-${HOME}/workspace}).
-    patched = re.sub(
-        r'- \S+:/workspace\b',
-        rf'- {workspace_path}:/workspace',
-        patched,
-    )
-    patched = _ensure_write_safe_root(patched)
-    return _inject_api_server_env(patched)
 
 
-def _ensure_write_safe_root(content: str) -> str:
-    """Pair ``HERMES_WRITE_SAFE_ROOT`` with every ``HERMES_HOME`` override.
+def _ensure_webapp_config() -> None:
+    """Ensure ``config.yaml`` enables the gateway's built-in Webapp listener.
 
-    Newer ``nousresearch/hermes-agent`` images default ``HERMES_WRITE_SAFE_ROOT``
-    to ``/opt/data`` and refuse writes into ``/home/hermes/.hermes`` unless
-    paired (#9053). Fresh upstream compose files include it already; this
-    backfills older cached compose files on existing installs.
+    The official image leaves ``webapp.enabled`` off and ``webapp.host`` on
+    ``127.0.0.1`` by default. Inside Docker the listener must bind ``0.0.0.0``
+    so Docker's published port (loopback or LAN) can forward traffic in.
+    Existing user settings (including ``webapp.public_url`` and model/tool
+    config) are preserved untouched.
     """
-    if 'HERMES_WRITE_SAFE_ROOT=' in content:
-        return content
+    config_path = HERMES_DATA_PATH / 'data' / 'config.yaml'
+    config_path.parent.mkdir(exist_ok=True, parents=True)
+    try:
+        data: dict[str, object] = {}
+        if config_path.exists():
+            loaded = yaml.safe_load(config_path.read_text())
+            if isinstance(loaded, dict):
+                data = loaded
 
-    return re.sub(
-        r'^([ \t]*)- HERMES_HOME=(\S+)[ \t]*$',
-        r'\1- HERMES_HOME=\2\n\1- HERMES_WRITE_SAFE_ROOT=\2',
-        content,
-        flags=re.MULTILINE,
-    )
+        raw_webapp = data.get('webapp')
+        webapp: dict[str, object] = (
+            dict(raw_webapp) if isinstance(raw_webapp, dict) else {}
+        )
+        desired: dict[str, object] = {
+            'enabled': True,
+            'host': '0.0.0.0',  # noqa: S104
+            'port': HERMES_WEBAPP_PORT,
+        }
+        changed = False
+        for key, value in desired.items():
+            if webapp.get(key) != value:
+                webapp[key] = value
+                changed = True
 
+        if not changed and config_path.exists():
+            return
 
-def _inject_api_server_env(content: str) -> str:
-    """Ensure the Hermes gateway API server env vars are in compose.
-
-    The vars are injected right after the agent service's ``HERMES_HOME`` env
-    line. The first ``HERMES_HOME`` in the file belongs to ``hermes-agent``
-    (which runs the gateway); the dashboard's identical line comes later, so a
-    single replacement targets the agent only. ``HERMES_HOME`` is matched by
-    name — not a fixed value — so this keeps working when upstream changes the
-    home path (e.g. ``/opt/data`` → ``/home/hermes/.hermes``).
-    """
-    required_env_lines = [
-        '- API_SERVER_ENABLED=true',
-        '- API_SERVER_KEY=${HERMES_API_SERVER_KEY}',
-        '- API_SERVER_HOST=0.0.0.0',
-        '- GATEWAY_ALLOW_ALL_USERS=true',
-    ]
-    missing_env_lines = [
-        line
-        for line in required_env_lines
-        if line.split('=', maxsplit=1)[0].strip() not in content
-    ]
-    if not missing_env_lines:
-        return content
-
-    match = re.search(r'^([ \t]*)- HERMES_HOME=.*$', content, flags=re.MULTILINE)
-    if match is None:
-        logger.warning('Unable to inject Hermes API server env vars')
-        return content
-
-    indent = match.group(1)
-    needle = match.group(0)
-    replacement = '\n'.join(
-        [needle, *(f'{indent}{line}' for line in missing_env_lines)],
-    )
-    return content.replace(needle, replacement, 1)
+        data['webapp'] = webapp
+        config_path.write_text(
+            yaml.safe_dump(data, sort_keys=False, default_flow_style=False),
+        )
+        _chown_to_container_user(config_path)
+    except PermissionError:
+        # On an upgrade from the legacy UID-10000 multi-container stack, an
+        # existing `0640` config.yaml may still be owned by UID 10000 until the
+        # container boots once and `stage2-hook.sh` re-owns it to HERMES_UID.
+        logger.warning(
+            'Unable to update Hermes config.yaml for Webapp (will retry after '
+            'container re-owns data volume)',
+            extra={'path': str(config_path)},
+        )
 
 
 def _get_or_create_secret(key: str) -> str:
@@ -298,31 +330,31 @@ def _has_dashboard_credentials() -> bool:
 
 
 def _build_dashboard_auth_fields() -> list[InputFieldDescription]:
-    """Build the web UI form fields for the dashboard sign-in credentials."""
+    """Build the web UI form fields for the Webapp sign-in credentials."""
     return [
         InputFieldDescription(
             name='HERMES_DASHBOARD_USERNAME',
-            label='Dashboard username',
+            label='Webapp username',
             type=InputFieldType.TEXT,
             default_value=HERMES_DASHBOARD_DEFAULT_USERNAME,
             required=True,
         ),
         InputFieldDescription(
             name='HERMES_DASHBOARD_PASSWORD',
-            label='Dashboard password',
+            label='Webapp password',
             type=InputFieldType.PASSWORD,
-            description='Used to sign in to the Hermes dashboard.',
+            description='Used to sign in to the Hermes Webapp.',
             required=True,
         ),
     ]
 
 
 async def configure_dashboard_auth() -> bool:
-    """Prompt for dashboard sign-in credentials and store them as secrets."""
+    """Prompt for Webapp sign-in credentials and store them as secrets."""
     try:
         _, result = await ubo_input(
-            title='Dashboard sign-in',
-            prompt='Choose a username and password for the Hermes dashboard.',
+            title='Webapp sign-in',
+            prompt='Choose a username and password for the Hermes Webapp.',
             descriptions=[
                 WebUIInputDescription(fields=_build_dashboard_auth_fields()),
             ],
@@ -364,17 +396,20 @@ def _available_api_key_imports() -> list[HermesApiKeyImport]:
 
 
 def _chown_to_container_user(path: Path) -> None:
-    """Hand a file we created to the ``hermes`` user inside the containers.
+    """Hand a file we created to the container's ``hermes`` user if needed.
 
-    Best effort: the chown needs privileges we may not hold off-device, and the
-    WebUI container chowns this shared directory on start anyway, so failing
-    here is recoverable rather than fatal.
+    Best effort: when running as the host user ``HERMES_UID`` already matches
+    ``os.getuid()`` so this is a no-op; on boot ``stage2-hook.sh`` also
+    reconciles ownership of ``.env`` and ``config.yaml`` automatically.
     """
+    uid, gid = _hermes_runtime_ids()
+    if uid == os.getuid() and gid == os.getgid():
+        return
     try:
-        os.chown(path, HERMES_CONTAINER_UID, HERMES_CONTAINER_GID)
+        os.chown(path, uid, gid)
     except OSError:
         logger.warning(
-            'Unable to chown Hermes .env to the container user',
+            'Unable to chown Hermes file to the container user',
             extra={'path': str(path)},
         )
 
@@ -471,19 +506,18 @@ def _compose_env_item(name: str, value: str) -> str:
 
 
 def _write_dashboard_auth_override(composition_path: Path) -> None:
-    """Write the compose override registering the dashboard's auth provider.
+    """Write the compose override registering the Webapp's auth provider.
 
-    A separate override file is used rather than patching the upstream compose
-    so the credentials are rewritten wholesale on every prepare — which is what
-    makes "Dashboard Sign-in" take effect on the next start — and never have to
-    be located and replaced inside a file we do not own. ``docker compose`` runs
-    with the composition directory as its working directory, so it picks
-    ``docker-compose.override.yml`` up automatically.
+    A separate override file is used so credentials can be rewritten wholesale
+    when the user updates them via "Webapp Sign-in" without re-rendering the
+    main compose file. ``docker compose`` runs with the composition directory
+    as its working directory, so it picks ``docker-compose.override.yml`` up
+    automatically and merges ``environment:`` into ``hermes-agent``.
     """
     username = secrets.read_secret(HERMES_DASHBOARD_USERNAME_SECRET)
     password = secrets.read_secret(HERMES_DASHBOARD_PASSWORD_SECRET)
     if not username or not password:
-        logger.warning('Skipping Hermes dashboard auth override; no credentials')
+        logger.warning('Skipping Hermes Webapp auth override; no credentials')
         return
 
     entries = (
@@ -496,7 +530,7 @@ def _write_dashboard_auth_override(composition_path: Path) -> None:
         ),
     )
     composition_path.joinpath('docker-compose.override.yml').write_text(
-        'services:\n  hermes-dashboard:\n    environment:\n'
+        'services:\n  hermes-agent:\n    environment:\n'
         + ''.join(f'      - {entry}\n' for entry in entries),
     )
 
@@ -1045,7 +1079,7 @@ def _menu_actions(
     items.append(
         MenuItemData(
             key='dashboard-auth',
-            label='Dashboard Sign-in',
+            label='Webapp Sign-in',
             icon='󰌾',
             action_id=action_id,
         ),
@@ -1053,27 +1087,47 @@ def _menu_actions(
     _add_oauth_menu(menu_id, items, action_ids)
 
 
-def _write_hermes_env(composition_path: Path) -> None:
-    """Write compose env for Hermes.
+def _sync_api_server_key_in_dotenv(api_server_key: str) -> None:
+    """Keep any existing ``API_SERVER_KEY`` in Hermes' own ``.env`` in sync.
 
-    UID/GID are set to the hermes user inside the image so the WebUI container
-    chowns the shared hermes-home volume to the correct user. Setting UID=0
-    would cause the WebUI to chown everything to root, making the volume
-    inaccessible to the hermes-agent (which runs as that user).
+    Hermes loads ``/opt/data/.env`` with ``override=True``, so a stale
+    auto-generated ``API_SERVER_KEY`` left there by an earlier install would
+    shadow the container environment's key and break Ubo's auto-registered
+    Hermes LLM provider with 401s. No-op when ``.env`` does not exist yet or
+    does not carry a conflicting key.
     """
+    dotenv_path = HERMES_DATA_PATH / 'data' / '.env'
+    if not dotenv_path.exists():
+        return
+    try:
+        existing = dotenv.get_key(dotenv_path, 'API_SERVER_KEY')
+        if existing is None or existing == api_server_key:
+            return
+        dotenv.set_key(
+            dotenv_path=dotenv_path,
+            key_to_set='API_SERVER_KEY',
+            value_to_set=api_server_key,
+        )
+        _chown_to_container_user(dotenv_path)
+    except PermissionError:
+        logger.warning(
+            'Unable to sync API_SERVER_KEY in Hermes .env (will retry after '
+            'container re-owns data volume)',
+            extra={'path': str(dotenv_path)},
+        )
+
+
+def _write_hermes_env(composition_path: Path) -> None:
+    """Write compose env for Hermes."""
     api_server_key = _get_or_create_api_server_key()
+    uid, gid = _hermes_runtime_ids()
     composition_path.joinpath('.env').write_text(
-        f'UID={HERMES_CONTAINER_UID}\n'
-        f'GID={HERMES_CONTAINER_GID}\n'
-        f'HERMES_UID={HERMES_CONTAINER_UID}\n'
-        f'HERMES_GID={HERMES_CONTAINER_GID}\n'
+        f'HERMES_UID={uid}\n'
+        f'HERMES_GID={gid}\n'
         'API_SERVER_ENABLED=true\n'
-        # Upstream compose reads `API_SERVER_KEY` (for both hermes-agent and
-        # hermes-webui's gateway probe); keep `HERMES_API_SERVER_KEY` too for
-        # older cached compose files patched by earlier versions of ubo.
-        f'API_SERVER_KEY={api_server_key}\n'
-        f'HERMES_API_SERVER_KEY={api_server_key}\n',
+        f'API_SERVER_KEY={api_server_key}\n',
     )
+    _sync_api_server_key_in_dotenv(api_server_key)
 
 
 def _register_assistant_provider(api_server_key: str) -> None:
@@ -1122,7 +1176,7 @@ def _is_hermes_configured() -> bool:
 
 
 async def prepare_hermes() -> bool:
-    """Prepare Hermes Agent + Dashboard + WebUI for Docker Composition."""
+    """Prepare the single-container Hermes Agent + Webapp Docker composition."""
     try:
         composition_path = COMPOSITIONS_PATH / HERMES_COMPOSITION_ID
         logger.info(
@@ -1135,7 +1189,7 @@ async def prepare_hermes() -> bool:
         # only prompts on the first install (or after the secrets are cleared).
         if not _has_dashboard_credentials():
             if not await configure_dashboard_auth():
-                logger.warning('Hermes dashboard sign-in was not configured')
+                logger.warning('Hermes Webapp sign-in was not configured')
                 return False
             # Optional second step of the same first-run setup; never fatal.
             await configure_api_key_imports()
@@ -1146,20 +1200,8 @@ async def prepare_hermes() -> bool:
         (HERMES_DATA_PATH / 'data').mkdir(exist_ok=True, parents=True)
         (HERMES_DATA_PATH / 'workspace').mkdir(exist_ok=True, parents=True)
 
-        compose_path = composition_path / 'docker-compose.yml'
-        if compose_path.exists():
-            compose_content = compose_path.read_text()
-        else:
-            async with (
-                aiohttp.ClientSession() as session,
-                session.get(HERMES_COMPOSE_URL) as response,
-            ):
-                response.raise_for_status()
-                compose_content = await response.text()
-
-        compose_content = _patch_compose(compose_content)
-        compose_path.write_text(compose_content)
-
+        _write_hermes_compose(composition_path)
+        _ensure_webapp_config()
         _write_hermes_env(composition_path)
         _write_dashboard_auth_override(composition_path)
 
@@ -1170,14 +1212,13 @@ async def prepare_hermes() -> bool:
             'icon': '󱚣',
             'instructions': (
                 'Hermes Agent is installed and running!\n\n'
-                f'Gateway: http://{{{{hostname}}}}:{HERMES_GATEWAY_PORT}\n'
-                f'Dashboard: http://{{{{hostname}}}}:{HERMES_DASHBOARD_PORT}\n'
-                f'WebUI: http://{{{{hostname}}}}:{HERMES_WEBUI_PORT}\n\n'
-                'Use the WebUI to chat with Hermes, and use the dashboard to '
-                'monitor agent activity, sessions, and resource usage.\n\n'
-                'The dashboard asks for the username and password you entered '
-                'during setup. Change them with "Dashboard Sign-in" in the '
-                'Hermes menu.\n\n'
+                f'Webapp: http://{{{{hostname}}}}:{HERMES_WEBAPP_PORT}\n'
+                f'Gateway API: http://{{{{hostname}}}}:{HERMES_GATEWAY_PORT}\n\n'
+                'Open the Webapp in a browser to chat with Hermes and manage '
+                'agents, skills, scheduled jobs, files, and settings.\n\n'
+                'Sign in with the username and password you entered during '
+                'setup. Change them with "Webapp Sign-in" in the Hermes '
+                'menu.\n\n'
                 'For security these ports are reachable from this device only '
                 '(loopback) by default. To open them to your local network, use '
                 '"Expose to LAN" in the Hermes menu.'
@@ -1197,14 +1238,15 @@ ENTRY = ContainerEntry(
     id=HERMES_COMPOSITION_ID,
     label='Hermes Agent',
     icon='󱚣',
-    path='nesquena/hermes-webui:latest',
-    registry='ghcr.io',
+    path=HERMES_IMAGE,
+    registry='docker.io',
     prepare=prepare_hermes,
     cleanup=_cleanup_hermes,
     is_composition=True,
     category='AI Agents',
-    # The dashboard (9119) is gated behind its own basic-auth sign-in, but the
-    # gateway (8642) and WebUI (8787) still have none; default to loopback.
+    # The Webapp (9120) is gated behind basic-auth sign-in, and the gateway
+    # API (8642) uses API_SERVER_KEY; still default both published ports to
+    # loopback until the user opts into LAN exposure.
     supports_lan_toggle=True,
     secret_keys=(
         HERMES_API_SERVER_KEY_SECRET,
@@ -1213,8 +1255,7 @@ ENTRY = ContainerEntry(
     ),
     menu_actions=_menu_actions,
     ports={
+        f'{HERMES_WEBAPP_PORT}/tcp': HERMES_WEBAPP_PORT,
         f'{HERMES_GATEWAY_PORT}/tcp': HERMES_GATEWAY_PORT,
-        f'{HERMES_DASHBOARD_PORT}/tcp': HERMES_DASHBOARD_PORT,
-        f'{HERMES_WEBUI_PORT}/tcp': HERMES_WEBUI_PORT,
     },
 )

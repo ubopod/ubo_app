@@ -166,6 +166,7 @@ async def run_composition(
         'compose',
         'up',
         '-d',
+        '--remove-orphans',
         cwd=COMPOSITIONS_PATH / id,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
