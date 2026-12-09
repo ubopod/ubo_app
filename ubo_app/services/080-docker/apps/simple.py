@@ -7,14 +7,6 @@ from ubo_app.constants import DEBUG_DOCKER
 
 ENTRIES: list[ContainerEntry] = [
     ContainerEntry(
-        id='home_bridge',
-        label='Home Bridge',
-        icon='󰘘',
-        path='homebridge/homebridge:latest',
-        registry='docker.io',
-        category='Home Automation',
-    ),
-    ContainerEntry(
         id='portainer',
         label='Portainer',
         icon='',

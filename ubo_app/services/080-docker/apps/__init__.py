@@ -6,6 +6,7 @@ from apps._registry import UBO_NET, ContainerEntry
 from apps.envoy import ENTRY as ENVOY_ENTRY
 from apps.hermes import ENTRY as HERMES_ENTRY
 from apps.home_assistant import ENTRY as HOME_ASSISTANT_ENTRY
+from apps.home_bridge import ENTRY as HOME_BRIDGE_ENTRY
 from apps.immich import ENTRY as IMMICH_ENTRY
 from apps.n8n import ENTRY as N8N_ENTRY
 from apps.ngrok import ENTRY as NGROK_ENTRY
@@ -22,6 +23,7 @@ IMAGES: dict[str, ContainerEntry] = {
     for entry in [
         *SIMPLE_ENTRIES,
         HOME_ASSISTANT_ENTRY,
+        HOME_BRIDGE_ENTRY,
         NODE_RED_ENTRY,
         NGROK_ENTRY,
         IMMICH_ENTRY,
