@@ -7,17 +7,19 @@ import json
 import os
 import re
 import secrets as py_secrets
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-import aiohttp
-
+from apps._compose import render_compose
 from apps._helpers import (
     SecretKeyEntry,
     build_provider_fields,
     is_checkbox_on,
     resolve_provider_result,
 )
+from apps._port_binding import LOOPBACK_IP
 from apps._registry import COMPOSITIONS_PATH, ContainerEntry
+from ubo_app.constants import CONFIG_PATH
 from ubo_app.logger import logger
 from ubo_app.store.core.action_registry import register_action
 from ubo_app.store.core.types import MenuItemData
@@ -34,16 +36,19 @@ from ubo_app.utils.input import ubo_input
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
+
+    from apps._compose import ComposeValue
 
 OPENCLAW_COMPOSITION_ID = 'openclaw'
-OPENCLAW_COMPOSE_URL = (
-    'https://raw.githubusercontent.com/openclaw/openclaw/main/docker-compose.yml'
-)
 OPENCLAW_IMAGE_REF = 'ghcr.io/openclaw/openclaw:latest'
 OPENCLAW_GATEWAY_PORT = 18789
 OPENCLAW_BRIDGE_PORT = 18790
 OPENCLAW_GATEWAY_TOKEN_SECRET = 'openclaw_gateway_token'  # noqa: S105
+
+# Persistent host directory for all OpenClaw state (config, workspace, and
+# auth-profile secrets), kept outside the composition directory so neither
+# `docker compose down -v` nor deleting/reinstalling the app wipes user state.
+OPENCLAW_DATA_PATH = CONFIG_PATH / 'openclaw'
 
 OPENCLAW_PROVIDER_MAP: dict[str, SecretKeyEntry] = {
     'openai': SecretKeyEntry(
@@ -90,7 +95,7 @@ def is_openclaw_configured() -> bool:
     return (
         (composition_path / 'docker-compose.yml').exists()
         and (composition_path / '.env').exists()
-        and (composition_path / 'config' / '.env').exists()
+        and (OPENCLAW_DATA_PATH / 'config' / '.env').exists()
     )
 
 
@@ -214,44 +219,154 @@ def _generate_gateway_token() -> str:
     return py_secrets.token_urlsafe(32)
 
 
-async def _fetch_openclaw_compose() -> str:
-    async with aiohttp.ClientSession() as session, session.get(
-        OPENCLAW_COMPOSE_URL,
-    ) as response:
-        response.raise_for_status()
-        return await response.text()
+def _detect_timezone() -> str:
+    """Best-effort host timezone for OpenClaw's ``TZ`` env (falls back to UTC)."""
+    env_tz = os.environ.get('TZ')
+    if env_tz:
+        return env_tz
+    timezone_file = Path('/etc/timezone')
+    if timezone_file.exists():
+        timezone = timezone_file.read_text().strip()
+        if timezone:
+            return timezone
+    localtime = Path('/etc/localtime')
+    if localtime.is_symlink():
+        marker = '/zoneinfo/'
+        target = str(localtime.resolve())
+        if marker in target:
+            return target.split(marker, 1)[1]
+    return 'UTC'
 
 
-def _inject_openclaw_user_directive(content: str) -> str:
-    """Pin each service to run as the UID/GID that owns the host bind mounts.
+def _openclaw_shared_volumes() -> list[ComposeValue]:
+    return [
+        '${OPENCLAW_CONFIG_DIR}:/home/node/.openclaw',
+        '${OPENCLAW_WORKSPACE_DIR}:/home/node/.openclaw/workspace',
+        '${OPENCLAW_AUTH_PROFILE_SECRET_DIR}:/home/node/.config/openclaw',
+    ]
 
-    Upstream declares no ``user:``, so the image's built-in ``node`` user
-    (UID 1000) runs the process and cannot create state under the host-owned
-    bind mounts (the reported ``EACCES: mkdir '/home/node/.openclaw/state'``).
-    Running as the ubo-core UID/GID (from ``.env``) fixes it without a
-    privileged host chown. Matched by name, not value, so it survives upstream
-    image-line changes.
+
+def _openclaw_shared_env() -> dict[str, ComposeValue]:
+    # Pin container-side state/config/workspace paths so host paths written to
+    # `.env` for Compose bind mounts cannot leak into runtime code inside the
+    # container (upstream fix 34f805a0).
+    return {
+        'HOME': '/home/node',
+        'OPENCLAW_HOME': '/home/node',
+        'TERM': 'xterm-256color',
+        'OPENCLAW_STATE_DIR': '/home/node/.openclaw',
+        'OPENCLAW_CONFIG_PATH': '/home/node/.openclaw/openclaw.json',
+        'OPENCLAW_CONFIG_DIR': '/home/node/.openclaw',
+        'OPENCLAW_WORKSPACE_DIR': '/home/node/.openclaw/workspace',
+        'OPENCLAW_GATEWAY_PORT': f'{OPENCLAW_GATEWAY_PORT}',
+        'OPENCLAW_GATEWAY_TOKEN': '${OPENCLAW_GATEWAY_TOKEN:-}',
+        'TZ': '${OPENCLAW_TZ:-UTC}',
+    }
+
+
+def _openclaw_gateway_service() -> dict[str, ComposeValue]:
+    """Build the OpenClaw Gateway Compose service."""
+    return {
+        'image': f'${{OPENCLAW_IMAGE:-{OPENCLAW_IMAGE_REF}}}',
+        'container_name': 'openclaw-gateway',
+        'user': '${OPENCLAW_UID:-1000}:${OPENCLAW_GID:-1000}',
+        'env_file': [
+            {'path': '.env', 'required': False},
+        ],
+        'environment': _openclaw_shared_env(),
+        'volumes': _openclaw_shared_volumes(),
+        'cap_drop': ['NET_RAW', 'NET_ADMIN'],
+        'security_opt': ['no-new-privileges:true'],
+        'extra_hosts': ['host.docker.internal:host-gateway'],
+        'ports': [
+            # Loopback-only by default; `apply_compose_port_binding` strips
+            # `127.0.0.1:` when the user toggles "Expose to LAN".
+            f'{LOOPBACK_IP}:'
+            f'${{OPENCLAW_GATEWAY_PORT:-{OPENCLAW_GATEWAY_PORT}}}:'
+            f'{OPENCLAW_GATEWAY_PORT}',
+            f'{LOOPBACK_IP}:'
+            f'${{OPENCLAW_BRIDGE_PORT:-{OPENCLAW_BRIDGE_PORT}}}:'
+            f'{OPENCLAW_BRIDGE_PORT}',
+        ],
+        'init': True,
+        'restart': 'unless-stopped',
+        'command': [
+            'node',
+            'dist/index.js',
+            'gateway',
+            '--bind',
+            '${OPENCLAW_GATEWAY_BIND:-lan}',
+            '--port',
+            f'{OPENCLAW_GATEWAY_PORT}',
+        ],
+        'healthcheck': {
+            'test': ['CMD', 'node', 'dist/docker-healthcheck.js'],
+            'interval': '30s',
+            'timeout': '5s',
+            'retries': 5,
+            'start_period': '20s',
+        },
+        'logging': {
+            'driver': 'json-file',
+            'options': {
+                'max-size': '10m',
+                'max-file': '1',
+            },
+        },
+    }
+
+
+def _openclaw_cli_service() -> dict[str, ComposeValue]:
+    """Build the on-demand OpenClaw CLI service (used for device pairing).
+
+    Gated behind ``profiles: ['cli']`` so ``docker compose up -d`` never starts
+    it with no arguments (which exits immediately and would trip partial-failure
+    detection in ``compose_ps``), while ``docker compose run --rm -T
+    openclaw-cli ...`` works on demand. Shares the gateway's network and PID
+    namespaces (upstream fix f71c1ae0) so CLI writes can verify the running
+    gateway's lock holder.
     """
-    if re.search(r'^[ \t]*user:[ \t]', content, flags=re.MULTILINE):
-        return content
-    return re.sub(
-        r'^([ \t]*)image:[ \t]*\$\{OPENCLAW_IMAGE.*$',
-        lambda match: f'{match.group(0)}\n{match.group(1)}'
-        'user: "${OPENCLAW_UID:-1000}:${OPENCLAW_GID:-1000}"',
-        content,
-        flags=re.MULTILINE,
-    )
+    env = _openclaw_shared_env()
+    env['BROWSER'] = 'echo'
+    return {
+        'image': f'${{OPENCLAW_IMAGE:-{OPENCLAW_IMAGE_REF}}}',
+        'profiles': ['cli'],
+        'user': '${OPENCLAW_UID:-1000}:${OPENCLAW_GID:-1000}',
+        'network_mode': 'service:openclaw-gateway',
+        'pid': 'service:openclaw-gateway',
+        'env_file': [
+            {'path': '.env', 'required': False},
+        ],
+        'cap_drop': ['NET_RAW', 'NET_ADMIN'],
+        'security_opt': ['no-new-privileges:true'],
+        'environment': env,
+        'volumes': _openclaw_shared_volumes(),
+        'stdin_open': True,
+        'tty': True,
+        'entrypoint': ['node', 'dist/index.js'],
+        'depends_on': ['openclaw-gateway'],
+    }
 
 
-def _write_openclaw_user_env(
-    composition_path: Path,
-    env_vars: Mapping[str, str],
-) -> None:
-    (composition_path / 'config').mkdir(exist_ok=True, parents=True)
+def _write_openclaw_compose(composition_path: Path) -> None:
+    """Render OpenClaw's ``docker-compose.yml`` locally (works offline)."""
+    compose: dict[str, ComposeValue] = {
+        'services': {
+            'openclaw-gateway': _openclaw_gateway_service(),
+            'openclaw-cli': _openclaw_cli_service(),
+        },
+    }
+    (composition_path / 'docker-compose.yml').write_text(render_compose(compose))
+
+
+def _write_openclaw_user_env(env_vars: Mapping[str, str]) -> None:
+    config_dir = OPENCLAW_DATA_PATH / 'config'
+    config_dir.mkdir(exist_ok=True, parents=True)
     lines = [f'{key}={value}' for key, value in env_vars.items()]
-    (composition_path / 'config' / '.env').write_text(
-        '\n'.join(lines) + ('\n' if lines else ''),
-    )
+    env_path = config_dir / '.env'
+    env_path.touch(mode=0o600, exist_ok=True)
+    env_path.chmod(0o600)
+    env_path.write_text('\n'.join(lines) + ('\n' if lines else ''))
 
 
 def _build_allowed_origins() -> list[str]:
@@ -268,46 +383,26 @@ def _build_allowed_origins() -> list[str]:
     return origins
 
 
-def _read_openclaw_device_auth_disabled(composition_path: Path) -> bool:
-    """Return whether ``openclaw.json`` currently disables device auth."""
-    config_path = composition_path / 'config' / 'openclaw.json'
-    if not config_path.exists():
-        return False
-    try:
-        config = json.loads(config_path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return False
-    return bool(
-        config.get('gateway', {})
-        .get('controlUi', {})
-        .get('dangerouslyDisableDeviceAuth', False),
-    )
-
-
-def _ensure_openclaw_json_config(
-    composition_path: Path,
-    *,
-    expose_to_lan: bool = False,
-) -> None:
+def _ensure_openclaw_json_config() -> None:
     """Seed or update ``openclaw.json`` with required gateway settings.
 
     Always ensures ``gateway.mode`` and ``gateway.controlUi.allowedOrigins``
-    are set, merging into an existing config if one was already written (e.g.,
-    by a previous OpenClaw startup).
+    are set, merging into an existing config if one was already written.
 
-    Browsers only expose the WebCrypto API needed to mint the gateway's device
-    identity in a secure context (HTTPS or localhost), so the Control UI fails
-    over plain-HTTP LAN access. When the user opts into LAN exposure we drop to
-    token-only auth (``dangerouslyDisableDeviceAuth``); otherwise we keep the
-    secure default.
+    Also removes legacy ``allowInsecureAuth`` (removed from upstream's strict
+    Zod schema, which otherwise rejects the config at startup) and deprecated
+    ``dangerouslyDisableDeviceAuth`` — upstream now signs Control UI device
+    identities with pure-JS Ed25519 so plain-HTTP LAN pairing works without
+    disabling device auth.
     """
-    config_dir = composition_path / 'config'
+    config_dir = OPENCLAW_DATA_PATH / 'config'
     config_dir.mkdir(exist_ok=True, parents=True)
     config_path = config_dir / 'openclaw.json'
 
     if config_path.exists():
         try:
-            config = json.loads(config_path.read_text())
+            loaded = json.loads(config_path.read_text())
+            config = loaded if isinstance(loaded, dict) else {}
         except (json.JSONDecodeError, OSError):
             config = {}
     else:
@@ -317,23 +412,10 @@ def _ensure_openclaw_json_config(
     gateway.setdefault('mode', 'local')
     control_ui = gateway.setdefault('controlUi', {})
     control_ui['allowedOrigins'] = _build_allowed_origins()
-    control_ui['dangerouslyDisableDeviceAuth'] = expose_to_lan
-    control_ui['allowInsecureAuth'] = expose_to_lan
+    control_ui.pop('allowInsecureAuth', None)
+    control_ui.pop('dangerouslyDisableDeviceAuth', None)
 
     config_path.write_text(json.dumps(config, indent=2))
-
-
-async def apply_openclaw_lan_config(expose_to_lan: bool) -> None:  # noqa: FBT001
-    """Sync OpenClaw's Control UI auth with the current LAN-exposure setting.
-
-    Called before each (re)start. Warns the user the first time device auth is
-    dropped for LAN access, since it is a security downgrade.
-    """
-    composition_path = COMPOSITIONS_PATH / OPENCLAW_COMPOSITION_ID
-    was_disabled = _read_openclaw_device_auth_disabled(composition_path)
-    _ensure_openclaw_json_config(composition_path, expose_to_lan=expose_to_lan)
-    if expose_to_lan and not was_disabled:
-        _dispatch_openclaw_lan_warning_notification()
 
 
 def _write_openclaw_docker_env(
@@ -342,11 +424,11 @@ def _write_openclaw_docker_env(
 ) -> None:
     # The OpenClaw image runs as its built-in `node` user (UID 1000) and creates
     # state inside the bind-mounted config dir. The host dirs are created and
-    # owned by the ubo-core process, so run the container under that same UID/GID
-    # (see `_inject_openclaw_user_directive`). This lets the container write to
-    # the mounts and keeps ubo-core able to rewrite openclaw.json/.env without a
-    # privileged host-side chown. The image pins HOME/OPENCLAW_HOME, so an
-    # arbitrary UID with no /etc/passwd entry is fine.
+    # owned by the ubo-core process, so run the container under that same UID/GID.
+    # This lets the container write to the mounts and keeps ubo-core able to
+    # rewrite openclaw.json/.env without a privileged host-side chown. The image
+    # pins HOME/OPENCLAW_HOME, so an arbitrary UID with no /etc/passwd entry is
+    # fine.
     docker_env = (
         f'OPENCLAW_IMAGE={OPENCLAW_IMAGE_REF}\n'
         f'OPENCLAW_GATEWAY_TOKEN={token}\n'
@@ -355,11 +437,11 @@ def _write_openclaw_docker_env(
         f'OPENCLAW_GATEWAY_BIND=lan\n'
         f'OPENCLAW_UID={os.getuid()}\n'
         f'OPENCLAW_GID={os.getgid()}\n'
-        f'OPENCLAW_CONFIG_DIR={composition_path / "config"}\n'
-        f'OPENCLAW_WORKSPACE_DIR={composition_path / "workspace"}\n'
+        f'OPENCLAW_CONFIG_DIR={OPENCLAW_DATA_PATH / "config"}\n'
+        f'OPENCLAW_WORKSPACE_DIR={OPENCLAW_DATA_PATH / "workspace"}\n'
         f'OPENCLAW_AUTH_PROFILE_SECRET_DIR='
-        f'{composition_path / "auth-profile-secrets"}\n'
-        f'OPENCLAW_TZ={os.environ.get("TZ", "UTC")}\n'
+        f'{OPENCLAW_DATA_PATH / "auth-profile-secrets"}\n'
+        f'OPENCLAW_TZ={_detect_timezone()}\n'
     )
     (composition_path / '.env').write_text(docker_env)
 
@@ -388,44 +470,11 @@ def _dispatch_openclaw_notification(token: str) -> None:
                     f'Token: {token}\n\n'
                     'The dashboard is reachable from this device only by '
                     'default. Use "Expose to LAN" in the OpenClaw menu to open '
-                    'it to your local network.'
+                    'it to your local network, then use "Approve pairing" to '
+                    'approve your browser.'
                 ),
                 importance=Importance.MEDIUM,
                 icon='󰒍',
-                display_type=NotificationDisplayType.STICKY,
-                show_dismiss_action=True,
-                dismiss_on_close=True,
-            ),
-        ),
-    )
-
-
-def _dispatch_openclaw_lan_warning_notification() -> None:
-    from ubo_app.colors import DANGER_COLOR
-    from ubo_app.store.main import store
-    from ubo_app.store.services.notifications import (
-        Importance,
-        Notification,
-        NotificationDisplayType,
-        NotificationsAddAction,
-    )
-
-    store.dispatch(
-        NotificationsAddAction(
-            notification=Notification(
-                id='docker:openclaw:lan_auth_warning',
-                title='OpenClaw security downgrade',
-                content=(
-                    'Exposing OpenClaw to the LAN disables device-identity '
-                    'authentication so the dashboard works over plain HTTP. '
-                    'Access is now guarded only by the gateway token — anyone '
-                    'on your network who has it can control OpenClaw. Switch '
-                    'back to "Loopback only", or use HTTPS / Tailscale for '
-                    'stronger protection.'
-                ),
-                importance=Importance.HIGH,
-                icon='󰒍',
-                color=DANGER_COLOR,
                 display_type=NotificationDisplayType.STICKY,
                 show_dismiss_action=True,
                 dismiss_on_close=True,
@@ -460,7 +509,7 @@ def _dispatch_openclaw_cancelled_notification(reason: str) -> None:
 
 
 async def prepare_openclaw() -> bool:
-    """Prepare the OpenClaw composition: collect keys, fetch compose, write files."""
+    """Prepare the OpenClaw composition: collect keys, render compose, write files."""
     try:
         composition_path = COMPOSITIONS_PATH / OPENCLAW_COMPOSITION_ID
         logger.info(
@@ -468,7 +517,8 @@ async def prepare_openclaw() -> bool:
             extra={'composition_path': str(composition_path)},
         )
 
-        if not is_openclaw_configured():
+        was_configured = is_openclaw_configured()
+        if not was_configured:
             resolved = await configure_openclaw()
             if resolved is None:
                 _dispatch_openclaw_cancelled_notification(
@@ -481,10 +531,11 @@ async def prepare_openclaw() -> bool:
             resolved = None
 
         composition_path.mkdir(exist_ok=True, parents=True)
-        # All three bind-mount sources are created here, owned by the ubo-core
-        # process, so the container (run as that same UID/GID) can write to them.
-        (composition_path / 'workspace').mkdir(exist_ok=True, parents=True)
-        (composition_path / 'auth-profile-secrets').mkdir(
+        # All three persistent bind-mount sources live under OPENCLAW_DATA_PATH
+        # (outside COMPOSITIONS_PATH) and are owned by the ubo-core process.
+        (OPENCLAW_DATA_PATH / 'config').mkdir(exist_ok=True, parents=True)
+        (OPENCLAW_DATA_PATH / 'workspace').mkdir(exist_ok=True, parents=True)
+        (OPENCLAW_DATA_PATH / 'auth-profile-secrets').mkdir(
             exist_ok=True,
             parents=True,
         )
@@ -497,15 +548,11 @@ async def prepare_openclaw() -> bool:
             key=OPENCLAW_GATEWAY_TOKEN_SECRET, value=gateway_token,
         )
 
-        compose_content = _inject_openclaw_user_directive(
-            await _fetch_openclaw_compose(),
-        )
-        (composition_path / 'docker-compose.yml').write_text(compose_content)
-
+        _write_openclaw_compose(composition_path)
         _write_openclaw_docker_env(composition_path, gateway_token)
         if resolved is not None:
-            _write_openclaw_user_env(composition_path, resolved)
-        _ensure_openclaw_json_config(composition_path)
+            _write_openclaw_user_env(resolved)
+        _ensure_openclaw_json_config()
 
         metadata = {
             'label': 'OpenClaw',
@@ -514,7 +561,8 @@ async def prepare_openclaw() -> bool:
                 'OpenClaw is installed and running!\n\n'
                 f'Dashboard: http://{{{{hostname}}}}:{OPENCLAW_GATEWAY_PORT}\n\n'
                 'Your gateway token is available from the OpenClaw menu → '
-                '"Show gateway token".\n\n'
+                '"Show gateway token". On first connection from a new browser, '
+                'use "Approve pairing" in the OpenClaw menu.\n\n'
                 'For security the dashboard is reachable from this device only '
                 '(loopback) by default. Use "Expose to LAN" in the OpenClaw '
                 'menu to open it to your local network.'
@@ -523,7 +571,8 @@ async def prepare_openclaw() -> bool:
         }
         (composition_path / 'metadata.json').write_text(json.dumps(metadata))
 
-        _dispatch_openclaw_notification(gateway_token)
+        if not was_configured:
+            _dispatch_openclaw_notification(gateway_token)
     except Exception:
         logger.exception('Failed to prepare OpenClaw')
         return False
@@ -536,10 +585,7 @@ async def reconfigure_openclaw() -> bool:
     resolved = await configure_openclaw()
     if resolved is None:
         return False
-    _write_openclaw_user_env(
-        COMPOSITIONS_PATH / OPENCLAW_COMPOSITION_ID,
-        resolved,
-    )
+    _write_openclaw_user_env(resolved)
     return True
 
 
@@ -785,8 +831,6 @@ ENTRY = ContainerEntry(
     category='AI Agents',
     # Token-gated, but expose to the LAN only when the user opts in.
     supports_lan_toggle=True,
-    # LAN exposure drops Control UI device auth (plain-HTTP requirement).
-    apply_lan_config=apply_openclaw_lan_config,
     ports={
         f'{OPENCLAW_GATEWAY_PORT}/tcp': OPENCLAW_GATEWAY_PORT,
         f'{OPENCLAW_BRIDGE_PORT}/tcp': OPENCLAW_BRIDGE_PORT,

@@ -151,7 +151,7 @@ Related tests (unit tier runs with `uv run poe test:unit`):
 | `tests/store/test_docker_compose_yaml.py`   | Unit        | Compose renderer (`apps/_compose.py`): indentation, multi-line, rebind compatibility. |
 | `tests/store/test_docker_zigbee_intent.py`  | Unit        | Zigbee passthrough intent → render-time compose derivation.    |
 | `tests/store/test_docker_app_categories.py` | Unit        | App categorization in the menu.                                 |
-| `tests/store/test_docker_{home_assistant,home_bridge,hermes,node_red,envoy,pangolin}_app.py` | Unit | Per-app `ContainerEntry` render/prepare behavior. |
+| `tests/store/test_docker_{home_assistant,home_bridge,hermes,openclaw,node_red,envoy,pangolin}_app.py` | Unit | Per-app `ContainerEntry` render/prepare behavior. |
 
 **Maintenance when you change this service:**
 
