@@ -18,10 +18,14 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 LOOPBACK_IP = '127.0.0.1'
-# Literal host IPs we own and may add/strip. An explicit ``0.0.0.0`` (all
-# interfaces) or ``127.0.0.1`` is rewritten; any other/variable host IP is left
-# untouched so we never clobber a deliberate binding.
+# Literal host IPs (or compose env vars whose default is one) that we own and
+# may strip in LAN mode. An explicit ``0.0.0.0`` / ``127.0.0.1`` or a bind var
+# like ``${HERMES_AGENT_BIND:-127.0.0.1}`` is rewritten; any other/un-defaulted
+# variable host IP is left untouched so we never clobber a deliberate binding.
 _LITERAL_BIND_IPS = (LOOPBACK_IP, '0.0.0.0')  # noqa: S104
+_DEFAULT_BIND_VAR_RE = re.compile(
+    r'^\$\{[^}:]+:-(?:127\.0\.0\.1|0\.0\.0\.0)\}$',
+)
 
 PortSpec = int | list[int] | tuple[str, int] | None
 LoopbackSpec = tuple[str, int] | list[tuple[str, int] | int] | None
@@ -86,9 +90,14 @@ def _rebind_value(value: str, *, expose_to_lan: bool) -> str:
         host_ip, published, target = tokens
 
     if expose_to_lan:
-        # Drop only a literal loopback/all-interfaces host IP so Docker falls
-        # back to its 0.0.0.0 default; keep an explicit variable host IP.
-        if host_ip in _LITERAL_BIND_IPS:
+        # Drop a literal loopback/all-interfaces host IP — or a compose bind
+        # variable whose fallback is one (e.g. `${HERMES_AGENT_BIND:-127.0.0.1}`)
+        # — so Docker falls back to its 0.0.0.0 default; keep an explicit
+        # non-loopback or un-defaulted variable host IP.
+        if host_ip is not None and (
+            host_ip in _LITERAL_BIND_IPS
+            or _DEFAULT_BIND_VAR_RE.match(host_ip) is not None
+        ):
             host_ip = None
     else:
         host_ip = LOOPBACK_IP
@@ -139,7 +148,7 @@ def apply_compose_port_binding(text: str, *, expose_to_lan: bool) -> str:
         if in_ports:
             stripped = line.strip()
             indent = len(line) - len(line.lstrip())
-            if stripped == '':
+            if stripped == '' or stripped.startswith('#'):
                 out.append(raw_line)
                 continue
             if stripped.startswith('-') and indent > ports_indent:

@@ -208,7 +208,27 @@ def _patch_compose(content: str) -> str:
         rf'- {workspace_path}:/workspace',
         patched,
     )
+    patched = _ensure_write_safe_root(patched)
     return _inject_api_server_env(patched)
+
+
+def _ensure_write_safe_root(content: str) -> str:
+    """Pair ``HERMES_WRITE_SAFE_ROOT`` with every ``HERMES_HOME`` override.
+
+    Newer ``nousresearch/hermes-agent`` images default ``HERMES_WRITE_SAFE_ROOT``
+    to ``/opt/data`` and refuse writes into ``/home/hermes/.hermes`` unless
+    paired (#9053). Fresh upstream compose files include it already; this
+    backfills older cached compose files on existing installs.
+    """
+    if 'HERMES_WRITE_SAFE_ROOT=' in content:
+        return content
+
+    return re.sub(
+        r'^([ \t]*)- HERMES_HOME=(\S+)[ \t]*$',
+        r'\1- HERMES_HOME=\2\n\1- HERMES_WRITE_SAFE_ROOT=\2',
+        content,
+        flags=re.MULTILINE,
+    )
 
 
 def _inject_api_server_env(content: str) -> str:
@@ -1048,6 +1068,10 @@ def _write_hermes_env(composition_path: Path) -> None:
         f'HERMES_UID={HERMES_CONTAINER_UID}\n'
         f'HERMES_GID={HERMES_CONTAINER_GID}\n'
         'API_SERVER_ENABLED=true\n'
+        # Upstream compose reads `API_SERVER_KEY` (for both hermes-agent and
+        # hermes-webui's gateway probe); keep `HERMES_API_SERVER_KEY` too for
+        # older cached compose files patched by earlier versions of ubo.
+        f'API_SERVER_KEY={api_server_key}\n'
         f'HERMES_API_SERVER_KEY={api_server_key}\n',
     )
 

@@ -247,6 +247,8 @@ async def test_prepare_hermes_writes_env_with_api_server_enabled(
     assert 'API_SERVER_ENABLED=true' in env
     api_server_key = secrets.read_secret(hermes.HERMES_API_SERVER_KEY_SECRET)
     assert api_server_key
+    assert len(api_server_key) >= 16
+    assert f'API_SERVER_KEY={api_server_key}' in env
     assert f'HERMES_API_SERVER_KEY={api_server_key}' in env
 
 
@@ -284,10 +286,74 @@ async def test_prepare_hermes_converts_volumes_to_host_bind_mounts(
     assert compose.count('- API_SERVER_ENABLED=true') == 1
     assert '- API_SERVER_KEY=${HERMES_API_SERVER_KEY}' in compose
     assert '- GATEWAY_ALLOW_ALL_USERS=true' in compose
+    # Older cached compose files missing HERMES_WRITE_SAFE_ROOT get it paired
+    # with both HERMES_HOME entries (agent + dashboard).
+    assert compose.count('- HERMES_WRITE_SAFE_ROOT=/home/hermes/.hermes') == 2
 
     # The persistent dirs are created, idempotently.
     assert data_dir.is_dir()
     assert workspace_dir.is_dir()
+
+
+async def test_prepare_hermes_handles_current_upstream_compose_without_duplicating_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Fresh upstream compose already defines API_SERVER_KEY and WRITE_SAFE_ROOT."""
+    hermes, _ = _prepare(monkeypatch, tmp_path)
+    upstream_current = (
+        'services:\n'
+        '  hermes-agent:\n'
+        '    image: nousresearch/hermes-agent:latest\n'
+        '    ports:\n'
+        '      # Bind to loopback by default.\n'
+        '      - "${HERMES_AGENT_BIND:-127.0.0.1}:8642:8642"\n'
+        '    volumes:\n'
+        '      - hermes-home:/home/hermes/.hermes\n'
+        '      - hermes-agent-src:/opt/hermes\n'
+        '    environment:\n'
+        '      - HERMES_HOME=/home/hermes/.hermes\n'
+        '      - HERMES_WRITE_SAFE_ROOT=/home/hermes/.hermes\n'
+        '      - API_SERVER_ENABLED=true\n'
+        '      - API_SERVER_HOST=0.0.0.0\n'
+        '      - API_SERVER_KEY=${API_SERVER_KEY:-}\n'
+        '  hermes-dashboard:\n'
+        '    image: nousresearch/hermes-agent:latest\n'
+        '    ports:\n'
+        '      # Loopback-only by default.\n'
+        '      - "${HERMES_DASHBOARD_BIND:-127.0.0.1}:9119:9119"\n'
+        '    volumes:\n'
+        '      - hermes-home:/home/hermes/.hermes\n'
+        '    environment:\n'
+        '      - HERMES_HOME=/home/hermes/.hermes\n'
+        '      - HERMES_WRITE_SAFE_ROOT=/home/hermes/.hermes\n'
+        '  hermes-webui:\n'
+        '    image: ghcr.io/nesquena/hermes-webui:latest\n'
+        '    ports:\n'
+        '      # Expose on localhost only.\n'
+        '      - "127.0.0.1:8787:8787"\n'
+        '    volumes:\n'
+        '      - hermes-home:/home/hermeswebui/.hermes\n'
+        '      - hermes-agent-src:/home/hermeswebui/.hermes/hermes-agent:ro\n'
+        '      - ${HERMES_WORKSPACE:-${HOME}/workspace}:/workspace\n'
+        '    environment:\n'
+        '      - HERMES_WEBUI_GATEWAY_API_KEY=${API_SERVER_KEY:-}\n'
+    )
+    (tmp_path / 'hermes' / 'docker-compose.yml').write_text(upstream_current)
+
+    assert await hermes.prepare_hermes()
+
+    compose = (tmp_path / 'hermes' / 'docker-compose.yml').read_text()
+    env = (tmp_path / 'hermes' / '.env').read_text()
+    api_server_key = secrets.read_secret(hermes.HERMES_API_SERVER_KEY_SECRET)
+    assert api_server_key
+    # `.env` supplies `API_SERVER_KEY` that both agent and webui interpolate.
+    assert f'API_SERVER_KEY={api_server_key}' in env
+    assert compose.count('- API_SERVER_KEY=') == 1
+    assert compose.count('- API_SERVER_ENABLED=true') == 1
+    assert compose.count('- GATEWAY_ALLOW_ALL_USERS=true') == 1
+    # Existing HERMES_WRITE_SAFE_ROOT entries are not duplicated.
+    assert compose.count('- HERMES_WRITE_SAFE_ROOT=/home/hermes/.hermes') == 2
 
 
 async def test_prepare_hermes_registers_assistant_provider(
