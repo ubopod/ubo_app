@@ -785,3 +785,88 @@ def test_the_bundled_broker_presents_the_generated_credential(
     target = client._resolve_target.__wrapped__(state)  # noqa: SLF001
     assert target is not None
     assert target.password == 'generated'  # noqa: S105
+
+
+async def test_backoff_resets_after_a_healthy_session_drops(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session that stayed healthy resets backoff instead of sticking at 60 s."""
+    waits: list[float] = []
+    attempts = 0
+    end_event = asyncio.Event()
+
+    async def _fake_session(_serial: str, _target: Any, bridge: Any) -> None:  # noqa: ANN401
+        nonlocal attempts
+        attempts += 1
+        if attempts == 3:
+            # Pretend this session ran cleanly for longer than RECONNECT_MIN.
+            bridge.connected_at = (
+                asyncio.get_running_loop().time() - client.RECONNECT_MIN - 1
+            )
+        msg = 'dropped'
+        raise client.aiomqtt.MqttError(msg)
+
+    async def _fake_idle(_bridge: Any, seconds: float) -> None:  # noqa: ANN401
+        waits.append(seconds)
+        if len(waits) >= 3:
+            end_event.set()
+
+    monkeypatch.setattr(
+        client,
+        '_resolve_target',
+        lambda **_kwargs: client.ConnectionTarget(MqttBrokerConfig(), None),
+    )
+    monkeypatch.setattr(client, '_is_broker_reachable', lambda _target: True)
+    monkeypatch.setattr(client, '_last_published', dict)
+    monkeypatch.setattr(client, 'device_serial', lambda: 'abc')
+    monkeypatch.setattr(client, '_session', _fake_session)
+    monkeypatch.setattr(client, '_idle', _fake_idle)
+    monkeypatch.setattr(client.store, 'dispatch', lambda *_args, **_kwargs: None)
+    register_mqtt_components('sensors', lambda: [_component()])
+
+    await client.bridge_task(end_event)
+
+    assert waits == [
+        client.RECONNECT_MIN,
+        client.RECONNECT_MIN * 2,
+        client.RECONNECT_MIN,
+    ]
+
+
+async def test_backoff_keeps_escalating_when_a_session_drops_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A broker that accepts and immediately kicks us must still back off."""
+    waits: list[float] = []
+    end_event = asyncio.Event()
+
+    async def _fake_session(_serial: str, _target: Any, bridge: Any) -> None:  # noqa: ANN401
+        bridge.connected_at = asyncio.get_running_loop().time()
+        msg = 'kicked'
+        raise client.aiomqtt.MqttError(msg)
+
+    async def _fake_idle(_bridge: Any, seconds: float) -> None:  # noqa: ANN401
+        waits.append(seconds)
+        if len(waits) >= 3:
+            end_event.set()
+
+    monkeypatch.setattr(
+        client,
+        '_resolve_target',
+        lambda **_kwargs: client.ConnectionTarget(MqttBrokerConfig(), None),
+    )
+    monkeypatch.setattr(client, '_is_broker_reachable', lambda _target: True)
+    monkeypatch.setattr(client, '_last_published', dict)
+    monkeypatch.setattr(client, 'device_serial', lambda: 'abc')
+    monkeypatch.setattr(client, '_session', _fake_session)
+    monkeypatch.setattr(client, '_idle', _fake_idle)
+    monkeypatch.setattr(client.store, 'dispatch', lambda *_args, **_kwargs: None)
+    register_mqtt_components('sensors', lambda: [_component()])
+
+    await client.bridge_task(end_event)
+
+    assert waits == [
+        client.RECONNECT_MIN,
+        client.RECONNECT_MIN * 2,
+        client.RECONNECT_MIN * 4,
+    ]

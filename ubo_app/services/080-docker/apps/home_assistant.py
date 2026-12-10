@@ -191,6 +191,21 @@ def _resolve_broker_expose_to_lan(mqtt_state: object) -> bool:
     return getattr(mqtt_state, 'bundled_expose_to_lan', False) is True
 
 
+@store.with_state(lambda state: getattr(state, 'mqtt', None))
+def _resolve_broker_credentials_revision(mqtt_state: object) -> int:
+    """Read the bundled broker's credentials revision from the MQTT slice.
+
+    Stamped onto the Mosquitto container as a label so a password-only change
+    causes `docker compose up -d` to recreate `mosquitto` and reload its
+    `password_file` — without exposing any credential material in the compose
+    file and without recreating `homeassistant`.
+    """
+    revision = getattr(mqtt_state, 'bundled_credentials_revision', 0)
+    return (
+        revision if isinstance(revision, int) and not isinstance(revision, bool) else 0
+    )
+
+
 MOSQUITTO_IMAGE = 'eclipse-mosquitto:2'
 _MOSQUITTO_AUTH_SOURCE_PATH = '/mosquitto/config/passwd'
 _MOSQUITTO_AUTH_RUNTIME_PATH = '/run/mosquitto/passwd'
@@ -305,7 +320,11 @@ def _homeassistant_service(
     return service
 
 
-def _mosquitto_service(*, expose_to_lan: bool) -> dict[str, ComposeValue]:
+def _mosquitto_service(
+    *,
+    expose_to_lan: bool,
+    credentials_revision: int = 0,
+) -> dict[str, ComposeValue]:
     """Build the bundled broker's service entry.
 
     Its port is published on loopback, or on every interface when asked, using
@@ -332,6 +351,7 @@ def _mosquitto_service(*, expose_to_lan: bool) -> dict[str, ComposeValue]:
         'image': MOSQUITTO_IMAGE,
         'container_name': 'mosquitto',
         'restart': 'unless-stopped',
+        'labels': {'ubo.credentials_revision': str(credentials_revision)},
         'command': ['/bin/sh', '-ec', startup_script],
         'volumes': [
             f'{mosquitto_path / "config"}:/mosquitto/config',
@@ -348,6 +368,7 @@ def _write_home_assistant_compose(
     *,
     host_network: bool = False,
     broker_expose_to_lan: bool = False,
+    broker_credentials_revision: int = 0,
 ) -> None:
     """Write HA's `docker-compose.yml` from current intent.
 
@@ -375,7 +396,10 @@ def _write_home_assistant_compose(
                 zigbee_device,
                 host_network=host_network,
             ),
-            'mosquitto': _mosquitto_service(expose_to_lan=broker_expose_to_lan),
+            'mosquitto': _mosquitto_service(
+                expose_to_lan=broker_expose_to_lan,
+                credentials_revision=broker_credentials_revision,
+            ),
         },
         'networks': {UBO_NET: {'external': True}},
     }
@@ -427,6 +451,7 @@ async def prepare_home_assistant() -> bool:
             _resolve_zigbee_device(),
             host_network=_resolve_host_network(),
             broker_expose_to_lan=_resolve_broker_expose_to_lan(),
+            broker_credentials_revision=_resolve_broker_credentials_revision(),
         )
         _write_home_assistant_metadata(composition_path)
     except Exception:

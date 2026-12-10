@@ -5,11 +5,14 @@ from __future__ import annotations
 import sys
 from importlib import import_module
 from pathlib import Path
-from typing import Protocol, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 import pytest
 
 from tests.utils.compose_yaml import load_compose_strict
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DOCKER_SERVICE_PATH = Path(__file__).parents[2] / 'ubo_app' / 'services' / '080-docker'
 ZIGBEE_ADAPTER = '/dev/serial/by-id/usb-A-if00-port0'
@@ -22,6 +25,10 @@ MOSQUITTO_STARTUP_SCRIPT = (
     'chmod 600 /run/mosquitto/passwd\n'
     'exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf\n'
 )
+
+
+class _WrappedRevisionResolver(Protocol):
+    __wrapped__: Callable[[object], int]
 
 
 class HomeAssistantModule(Protocol):
@@ -42,6 +49,8 @@ class HomeAssistantModule(Protocol):
 
     def _resolve_zigbee_device(self) -> str | None: ...
 
+    _resolve_broker_credentials_revision: _WrappedRevisionResolver
+
     def _zigbee_intent(self) -> tuple[bool, str]: ...
 
     def _notify_zigbee_degraded(self) -> None: ...
@@ -53,6 +62,7 @@ class HomeAssistantModule(Protocol):
         *,
         host_network: bool = False,
         broker_expose_to_lan: bool = False,
+        broker_credentials_revision: int = 0,
     ) -> None: ...
 
     def _zigbee_submenu_view(
@@ -76,6 +86,7 @@ def _disable_zigbee(
     monkeypatch.setattr(ha, '_resolve_zigbee_device', lambda: None)
     monkeypatch.setattr(ha, '_resolve_host_network', lambda: False)
     monkeypatch.setattr(ha, '_resolve_broker_expose_to_lan', lambda: False)
+    monkeypatch.setattr(ha, '_resolve_broker_credentials_revision', lambda: 0)
 
 
 def _import_home_assistant() -> HomeAssistantModule:
@@ -104,6 +115,7 @@ def _render(
     *,
     host_network: bool = False,
     broker_expose_to_lan: bool = False,
+    broker_credentials_revision: int = 0,
 ) -> dict[str, object]:
     """Render HA's compose file and parse it, failing on duplicate keys."""
     composition_path = tmp_path / 'composition'
@@ -113,6 +125,7 @@ def _render(
         zigbee_device,
         host_network=host_network,
         broker_expose_to_lan=broker_expose_to_lan,
+        broker_credentials_revision=broker_credentials_revision,
     )
     return load_compose_strict((composition_path / 'docker-compose.yml').read_text())
 
@@ -567,6 +580,7 @@ async def test_prepare_honours_host_network_intent(
     monkeypatch.setattr(ha, '_resolve_zigbee_device', lambda: None)
     monkeypatch.setattr(ha, '_resolve_host_network', lambda: True)
     monkeypatch.setattr(ha, '_resolve_broker_expose_to_lan', lambda: False)
+    monkeypatch.setattr(ha, '_resolve_broker_credentials_revision', lambda: 0)
 
     assert await ha.prepare_home_assistant()
 
@@ -576,3 +590,30 @@ async def test_prepare_honours_host_network_intent(
         ).read_text(),
     )
     assert _service(compose, 'homeassistant')['network_mode'] == 'host'
+
+
+def test_credentials_revision_label_changes_only_mosquitto(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Bumping the credentials revision forces compose to recreate mosquitto.
+
+    Without a config diff in `docker-compose.yml`, `docker compose up -d` sees
+    mosquitto as up-to-date and never restarts it to reload the rewritten
+    bind-mounted `passwd` file.
+    """
+    ha = _import_home_assistant()
+    monkeypatch.setattr(ha, 'HOME_ASSISTANT_DATA_PATH', tmp_path / 'data')
+
+    before = _render(ha, tmp_path, None, broker_credentials_revision=0)
+    after = _render(ha, tmp_path, None, broker_credentials_revision=1)
+
+    assert _service(before, 'mosquitto')['labels'] == {'ubo.credentials_revision': '0'}
+    assert _service(after, 'mosquitto')['labels'] == {'ubo.credentials_revision': '1'}
+    assert _service(before, 'homeassistant') == _service(after, 'homeassistant')
+
+
+def test_missing_mqtt_slice_reads_credentials_revision_as_zero() -> None:
+    """A disabled MQTT service has no store slice; fall back to revision 0."""
+    ha = _import_home_assistant()
+    assert ha._resolve_broker_credentials_revision.__wrapped__(None) == 0  # noqa: SLF001

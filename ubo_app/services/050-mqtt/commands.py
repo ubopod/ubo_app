@@ -362,9 +362,11 @@ _last_chime = 0.0
 _last_ring = 0.0
 _last_ir_send = 0.0
 _last_speak = 0.0
-# The newest ring action seen inside the current interval, and the timer that
-# will flush it. See `_coalesce_ring`.
-_pending_ring: UboAction | None = None
+# The newest pending action per `ring.*` command inside the current interval,
+# and the timer that will flush them. Keyed by command name so distinct
+# commands (`ring.brightness` + `ring.color`, or `ring.color` + `ring.off`) do
+# not clobber each other; see `_coalesce_ring`.
+_pending_ring: dict[str, UboAction] = {}
 _ring_flush: asyncio.Task[None] | None = None
 
 
@@ -386,18 +388,22 @@ def _allow_notification(now: float) -> bool:
     return True
 
 
-def _coalesce_ring(action: UboAction, now: float) -> None:
+def _coalesce_ring(name: str, action: UboAction, now: float) -> None:
     """Rate-limit ring updates *without* losing the value that matters.
 
     Dragging a Home Assistant slider produces a burst, and the last value is the
     one the user meant. A plain throttle would drop exactly that one and leave
-    the ring on an intermediate colour, so instead the newest action is held and
-    flushed on a trailing timer: at most one dispatch per interval, and the final
-    value always lands.
+    the ring on an intermediate colour, so instead the newest action per
+    command name is held and flushed on a trailing timer: at most one flush per
+    interval, distinct `ring.*` commands do not clobber each other, and the
+    final values always land in most-recent order.
     """
-    global _pending_ring, _ring_flush  # noqa: PLW0603
+    global _ring_flush  # noqa: PLW0603
 
-    _pending_ring = action
+    # Re-insert so updating an existing command moves it to the end, preserving
+    # chronological order across commands (e.g. `ring.color` after `ring.off`).
+    _pending_ring.pop(name, None)
+    _pending_ring[name] = action
     if now - _last_ring >= RING_COALESCE_INTERVAL:
         _flush_ring()
         return
@@ -413,21 +419,23 @@ def _coalesce_ring(action: UboAction, now: float) -> None:
 
 
 def _flush_ring() -> None:
-    """Dispatch whatever ring action is pending, if any.
+    """Dispatch whatever ring actions are pending, if any.
 
     Consent is re-checked here, not just at the door: the flush runs on a
     detached timer, so the user can switch Home Assistant control off in the
     gap between a command arriving and its trailing flush firing.
     """
-    global _last_ring, _pending_ring  # noqa: PLW0603
-    if _pending_ring is None:
+    global _last_ring  # noqa: PLW0603
+    if not _pending_ring:
         return
-    action, _pending_ring = _pending_ring, None
+    pending = list(_pending_ring.values())
+    _pending_ring.clear()
     _last_ring = time.monotonic()
     if not _remote_control_allowed():
-        logger.debug('MQTT: dropping a pending ring update, control was disabled')
+        logger.debug('MQTT: dropping pending ring updates, control was disabled')
         return
-    store.dispatch(action)
+    for action in pending:
+        store.dispatch(action)
 
 
 async def _flush_ring_later(delay: float) -> None:
@@ -485,16 +493,29 @@ def _is_allowed(name: str, now: float) -> bool:
 def reset_rate_limits() -> None:
     """Forget every rate-limit window and drop any pending flush. For tests."""
     global _last_chime, _last_ir_send, _last_ring, _last_speak  # noqa: PLW0603
-    global _pending_ring, _ring_flush  # noqa: PLW0603
+    global _ring_flush  # noqa: PLW0603
     _recent_notifications.clear()
     _last_chime = 0.0
     _last_ir_send = 0.0
     _last_ring = 0.0
     _last_speak = 0.0
-    _pending_ring = None
+    _pending_ring.clear()
     if _ring_flush is not None and not _ring_flush.done():
         _ring_flush.cancel()
     _ring_flush = None
+
+
+def reset_scope() -> TaskScope:
+    """Create a fresh command task scope for a (re)starting service.
+
+    `TaskScope.aclose` latches the scope closed, and the service loader may
+    hand a restarted service this same module object — matching how
+    `040-sensors` recreates its `BlockingWorker` on `init_service`.
+    """
+    global SCOPE  # noqa: PLW0603
+    reset_rate_limits()
+    SCOPE = TaskScope('mqtt:commands')
+    return SCOPE
 
 
 @store.with_state(lambda state: state.mqtt.allow_remote_control)
@@ -530,7 +551,7 @@ def dispatch(
         action = command.parse(text)
         logger.debug('MQTT: running a command', extra={'command': name})
         if name.startswith('ring.'):
-            _coalesce_ring(action, time.monotonic())
+            _coalesce_ring(name, action, time.monotonic())
         else:
             store.dispatch(action)
     except CommandError as exception:

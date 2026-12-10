@@ -103,6 +103,10 @@ class BridgeState:
     # `loop.time()` of the last handled Home Assistant birth; see
     # `_handle_home_assistant_birth`.
     last_birth: float | None = None
+    # `loop.time()` when the current session finished its handshake and
+    # discovery, so `bridge_task` can reset reconnect backoff after a healthy
+    # session drops instead of staying pinned at `RECONNECT_MAX`.
+    connected_at: float | None = None
     # Owns every task a session spawns, so none of them outlive the service.
     scope: TaskScope = field(default_factory=lambda: TaskScope('mqtt:session'))
 
@@ -564,6 +568,7 @@ async def _session(
             # when the toggle flips, via the settings-changed event.
             await client.subscribe(command_subscription(serial), qos=0)
         await _publish_discovery(client, serial, bridge.published)
+        bridge.connected_at = asyncio.get_running_loop().time()
 
         # `report_errors=False`: the first exception is re-raised below and
         # reported by `bridge_task`, which also owns the backoff.
@@ -708,6 +713,37 @@ async def close_session_tasks() -> None:
         await _scope.aclose()
 
 
+def _was_healthy_session(bridge: BridgeState) -> bool:
+    """Whether the session stayed live long enough to reset reconnect backoff.
+
+    A healthy session that drops after running cleanly should reconnect
+    promptly instead of inheriting a stale 60 s backoff from earlier failures,
+    while a broker that accepts and immediately kicks us still backs off.
+    """
+    return (
+        bridge.connected_at is not None
+        and asyncio.get_running_loop().time() - bridge.connected_at >= RECONNECT_MIN
+    )
+
+
+async def _back_off(
+    bridge: BridgeState,
+    backoff: float,
+    exception: Exception,
+) -> float:
+    """Report a session error, sleep the retry delay, and return the next delay."""
+    if _was_healthy_session(bridge):
+        backoff = RECONNECT_MIN
+    store.dispatch(
+        MqttSetStatusAction(
+            status=MqttConnectionStatus.ERROR,
+            error=str(exception),
+        ),
+    )
+    await _idle(bridge, backoff)
+    return min(backoff * 2, RECONNECT_MAX)
+
+
 async def bridge_task(end_event: asyncio.Event) -> None:
     """Keep a broker session up for as long as there is anything to publish.
 
@@ -745,6 +781,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
             # the previous session was tearing down.
             bridge.settings_changed.clear()
 
+            bridge.connected_at = None
             target: ConnectionTarget | None = None
             try:
                 # The pre-flight reads sit inside the `try` too: they read
@@ -781,14 +818,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
                     extra={'error': str(exception)},
                 )
                 last_status = MqttConnectionStatus.ERROR
-                store.dispatch(
-                    MqttSetStatusAction(
-                        status=MqttConnectionStatus.ERROR,
-                        error=str(exception),
-                    ),
-                )
-                await _idle(bridge, backoff)
-                backoff = min(backoff * 2, RECONNECT_MAX)
+                backoff = await _back_off(bridge, backoff, exception)
             # Anything that is not an `MqttError` — a malformed contribution, a
             # bad discovery payload, a missing store slice in the pre-flight —
             # would otherwise escape this loop and leave the bridge dead until
@@ -803,14 +833,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
                 with contextlib.suppress(Exception):
                     report_service_error()
                 last_status = MqttConnectionStatus.ERROR
-                store.dispatch(
-                    MqttSetStatusAction(
-                        status=MqttConnectionStatus.ERROR,
-                        error=str(exception),
-                    ),
-                )
-                await _idle(bridge, backoff)
-                backoff = min(backoff * 2, RECONNECT_MAX)
+                backoff = await _back_off(bridge, backoff, exception)
             else:
                 backoff = RECONNECT_MIN
     finally:

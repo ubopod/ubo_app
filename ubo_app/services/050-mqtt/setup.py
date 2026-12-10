@@ -119,6 +119,7 @@ async def init_service() -> Subscriptions:
         ),
     )(_watch_connection_settings)
 
+    command_scope = commands.reset_scope()
     end_event = asyncio.Event()
     create_task(bridge_task(end_event))
 
@@ -127,7 +128,7 @@ async def init_service() -> Subscriptions:
         end_event.set,
         close_session_tasks,
         connection_settings.unsubscribe,
-        commands.SCOPE.aclose,
+        command_scope.aclose,
         unregister_components,
         *unregister_menu,
         store.subscribe_event(MqttPublishEvent, _handle_publish),

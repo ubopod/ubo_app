@@ -445,6 +445,60 @@ async def test_ring_updates_coalesce_to_the_newest_value(
     assert dispatched[-1].brightness == pytest.approx(0.9)
 
 
+async def test_distinct_ring_commands_do_not_clobber_each_other(
+    dispatched: list[Any],
+) -> None:
+    """Coalescing is per command name so an automation can combine ring actions."""
+    # First command dispatches immediately and opens the coalesce window.
+    assert _run('ring.brightness', b'0.2') is None
+    assert len(dispatched) == 1
+
+    # Inside the window: repeated brightness collapses, while color + off survive.
+    assert _run('ring.brightness', b'0.4') is None
+    assert _run('ring.color', b'{"r": 0, "g": 128, "b": 255}') is None
+    assert _run('ring.brightness', b'0.8') is None
+    assert len(dispatched) == 1
+
+    await asyncio.sleep(commands.RING_COALESCE_INTERVAL * 3)
+
+    assert len(dispatched) == 3
+    assert isinstance(dispatched[1], rgb_ring.RgbRingSetAllAction)
+    assert dispatched[1].color == (0, 128, 255)
+    assert isinstance(dispatched[2], rgb_ring.RgbRingSetBrightnessAction)
+    assert dispatched[2].brightness == pytest.approx(0.8)
+
+
+async def test_ring_command_coalescing_preserves_latest_order(
+    dispatched: list[Any],
+) -> None:
+    """Updating an earlier command moves it behind newer ones so final state wins."""
+    assert _run('ring.brightness', b'0.5') is None
+    assert _run('ring.color', b'{"r": 255, "g": 0, "b": 0}') is None
+    assert _run('ring.off', b'PRESS') is None
+    assert _run('ring.color', b'{"r": 0, "g": 255, "b": 0}') is None
+
+    await asyncio.sleep(commands.RING_COALESCE_INTERVAL * 3)
+
+    assert isinstance(dispatched[-2], rgb_ring.RgbRingBlankAction)
+    assert isinstance(dispatched[-1], rgb_ring.RgbRingSetAllAction)
+    assert dispatched[-1].color == (0, 255, 0)
+
+
+async def test_reset_scope_recovers_after_aclose(
+    dispatched: list[Any],
+) -> None:
+    """Stopping and restarting the service in-process must not leave SCOPE closed."""
+    await commands.SCOPE.aclose()
+    commands.reset_scope()
+
+    assert _run('ring.brightness', b'0.1') is None
+    assert _run('ring.brightness', b'0.7') is None
+    await asyncio.sleep(commands.RING_COALESCE_INTERVAL * 3)
+
+    assert len(dispatched) == 2
+    assert dispatched[-1].brightness == pytest.approx(0.7)
+
+
 def test_notify_rich_carries_the_options_send_message_cannot(
     dispatched: list[Any],
 ) -> None:
