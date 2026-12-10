@@ -226,7 +226,7 @@ silently become another's.
 | Command | Entity | Payload Home Assistant sends |
 | --- | --- | --- |
 | `notify` | `notify` | the raw message text |
-| `notify.rich` | none — automation-driven | `{"message": …, "title": …, "chime": …, "display_type": …, "blink": …, "color": …, "icon": …}` |
+| `notify.rich` | none — automation-driven | `{"message": …, "title": …, "tag": …, "chime": …, "display_type": …, "blink": …, "color": …, "icon": …}` |
 | `speak` | a second `notify` | the raw message text, read aloud |
 | `chime` | `select` | the bare option, e.g. `done` |
 | `ring.brightness` | `number` (min 0, max 1, step 0.05) | a bare number, e.g. `0.55` |
@@ -244,7 +244,7 @@ everything a pod notification can also do — chime, ring blink and colour, flas
 JSON `notify.rich` topic, published from an automation. Both share one rate-limit budget: they have
 the same user-visible effect. Colour gets no entity because three channels need a `light`,
 whose `schema: json` payload is HA's own `state`/`brightness`/`color` shape rather than raw RGB — and
-a real light must report state back, which `RgbRingState` cannot: it holds only `is_busy`.
+a real light must report colour state back, which `RgbRingState` does not track.
 
 `speak` reads its text aloud instead of showing it. It gets a **second `notify` entity** rather than a
 `text` one: `text` is stateful, and with no state topic to report back on it renders as `unknown`. The
@@ -376,8 +376,10 @@ data:
      "chime": "done", "display_type": "sticky", "color": "#00aaff"}
 ```
 
-Allowed fields are exactly `title`, `message`, `chime`, `display_type`, `blink`, `color` and `icon`;
-an unknown one is **refused, not ignored**, so a typo fails loudly instead of half-working.
+Allowed fields are exactly `title`, `message`, `tag`, `chime`, `display_type`, `blink`, `color` and
+`icon`; an unknown one is **refused, not ignored**, so a typo fails loudly instead of half-working.
+Each notification gets a unique id by default so unread alerts do not overwrite one another; pass
+`tag` (e.g. `"tag": "laundry"`) to update a previous notification with the same tag in place.
 
 #### When nothing happens
 

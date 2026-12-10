@@ -11,9 +11,9 @@ publishes a bare number, a `button` publishes its `payload_press`, and the
 own parser rather than everything sharing one JSON decoder.
 
 Nothing here runs unless `state.mqtt.allow_remote_control` is on. That switch is
-a user control, not an authentication boundary: the bundled broker is anonymous
-and reachable by every container on `ubo_net`, and a LAN broker is only as
-trustworthy as its own auth.
+a user control, not an authentication boundary: the bundled broker's credential
+is shared with Home Assistant and any client the user gives it to, and a LAN
+broker is only as trustworthy as its own auth.
 """
 
 from __future__ import annotations
@@ -25,12 +25,14 @@ import re
 import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
+from uuid import uuid4
 
 from constants import (
     IR_SEND_MIN_INTERVAL,
     MAX_COMMAND_PAYLOAD,
     MAX_NOTIFICATION_ICON,
     MAX_NOTIFICATION_MESSAGE,
+    MAX_NOTIFICATION_TAG,
     MAX_NOTIFICATION_TITLE,
     MAX_SPEAK_TEXT,
     NOTIFY_RATE_BURST,
@@ -67,7 +69,7 @@ if TYPE_CHECKING:
     from ubo_app.store.main import UboAction
     from ubo_app.store.services.infrared import InfraredState
 
-NOTIFICATION_ID = 'mqtt:notify'
+NOTIFICATION_ID_PREFIX = 'mqtt:notify:'
 RGB_MAX = 255
 DEFAULT_NOTIFICATION_COLOR = '#ffffff'
 _COLOR_PATTERN = re.compile(r'#[0-9a-fA-F]{6}')
@@ -75,7 +77,7 @@ _COLOR_PATTERN = re.compile(r'#[0-9a-fA-F]{6}')
 # Exactly what a rich notification may set. Anything else is refused rather
 # than ignored — `Notification.actions` in particular must stay unreachable.
 _NOTIFY_RICH_FIELDS = frozenset(
-    {'title', 'message', 'chime', 'display_type', 'blink', 'color', 'icon'},
+    {'title', 'message', 'tag', 'chime', 'display_type', 'blink', 'color', 'icon'},
 )
 
 # The delayed ring flush lives here. Closed by `init_service`'s subscriptions.
@@ -92,6 +94,17 @@ class Command(NamedTuple):
     name: str
     label: str
     parse: Callable[[str], UboAction]
+
+
+def _notification_id(tag: str | None = None) -> str:
+    """Build a notification id scoped to the MQTT namespace.
+
+    Always prefixed with `NOTIFICATION_ID_PREFIX` so a remote caller can never
+    collide with or overwrite a pod system notification. When no `tag` is
+    supplied, each notification gets a fresh UUID so unread alerts do not
+    silently replace one another.
+    """
+    return f'{NOTIFICATION_ID_PREFIX}{tag or uuid4().hex}'
 
 
 def _parse_notify(payload: str) -> UboAction:
@@ -112,7 +125,7 @@ def _parse_notify(payload: str) -> UboAction:
         # fired when the user presses a button — constructing it here makes that
         # unreachable rather than merely discouraged.
         notification=Notification(
-            id=NOTIFICATION_ID,
+            id=_notification_id(),
             title='Home Assistant',
             content=message[:MAX_NOTIFICATION_MESSAGE],
             display_type=NotificationDisplayType.FLASH,
@@ -126,6 +139,17 @@ def _bounded_text(raw: object, key: str, limit: int) -> str:
         msg = f'{key} must be a string'
         raise CommandError(msg)
     return raw.strip()[:limit]
+
+
+def _parse_tag(data: dict[str, object]) -> str | None:
+    """Read an optional non-empty notification tag."""
+    if 'tag' not in data:
+        return None
+    tag = _bounded_text(data.get('tag'), 'tag', MAX_NOTIFICATION_TAG)
+    if not tag:
+        msg = 'tag must not be empty'
+        raise CommandError(msg)
+    return tag
 
 
 def _parse_notify_rich(payload: str) -> UboAction:
@@ -180,7 +204,7 @@ def _parse_notify_rich(payload: str) -> UboAction:
         raise CommandError(msg)
 
     notification = Notification(
-        id=NOTIFICATION_ID,
+        id=_notification_id(_parse_tag(data)),
         title=_bounded_text(
             data.get('title', 'Home Assistant'),
             'title',

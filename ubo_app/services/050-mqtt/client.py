@@ -24,7 +24,6 @@ from constants import (
     BIRTH_DEBOUNCE_INTERVAL,
     HA_STATUS_TOPIC,
     HOME_ASSISTANT_COMPOSITION_ID,
-    LOOPBACK_HOSTS,
     MAX_OUTBOUND_PAYLOAD,
     MAX_TOPIC_BYTES,
     MQTT_PASSWORD_SECRET_ID,
@@ -129,11 +128,6 @@ class ConnectionTarget:
         self.use_tls = broker.use_tls
         self.ca_cert_path = broker.ca_cert_path or None
         self.source = broker.source
-
-    @property
-    def is_loopback(self) -> bool:
-        """Whether this target is the pod's own bundled broker."""
-        return self.host in LOOPBACK_HOSTS
 
 
 # `read_secret` is a synchronous dotenv file read and `_resolve_target` runs on
@@ -624,18 +618,28 @@ async def _session(
             if not task.cancelled() and task.exception() is not None
         ]
         if not failures:
-            # Leaving deliberately — the bridge was switched off, the broker was
-            # changed, or the service is stopping. The Last Will only fires on an
-            # ungraceful drop, so without this the broker keeps a retained
-            # `online` for a pod that is no longer there.
-            with contextlib.suppress(Exception):
-                await client.publish(
-                    availability_topic(serial),
-                    b'offline',
-                    qos=1,
-                    retain=True,
-                )
-            return
+            if (
+                bridge.end_event.is_set()
+                or bridge.settings_changed.is_set()
+                or any(task.cancelled() for task in done)
+            ):
+                # Leaving deliberately — the bridge was switched off, the broker
+                # was changed, or the service is stopping. The Last Will only
+                # fires on an ungraceful drop, so without this the broker keeps
+                # a retained `online` for a pod that is no longer there.
+                with contextlib.suppress(Exception):
+                    await client.publish(
+                        availability_topic(serial),
+                        b'offline',
+                        qos=1,
+                        retain=True,
+                    )
+                return
+            # A session task (e.g. `client.messages`) ended cleanly without a
+            # stop or settings change — treat as a dropped connection so the
+            # supervisor backs off instead of spinning in a 0 ms reconnect loop.
+            msg = 'Broker closed the connection'
+            raise aiomqtt.MqttError(msg)
 
         # A finished pump or watcher means the connection broke; re-raise so the
         # caller can back off and reconnect.
@@ -791,7 +795,10 @@ async def bridge_task(end_event: asyncio.Event) -> None:
                 target = _resolve_target()
                 if (
                     target is None
-                    or not get_mqtt_components()
+                    or (
+                        not _offerable(get_mqtt_components())
+                        and not bridge.published
+                    )
                     or not _is_broker_reachable(target)
                 ):
                     if last_status is not MqttConnectionStatus.DISABLED:

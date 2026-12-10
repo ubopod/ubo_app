@@ -870,3 +870,109 @@ async def test_backoff_keeps_escalating_when_a_session_drops_immediately(
         client.RECONNECT_MIN * 2,
         client.RECONNECT_MIN * 4,
     ]
+
+
+async def test_bridge_idles_when_only_unofferable_command_entities_exist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control off + no sensors/IR + nothing to retire must stay idle."""
+    sessions = 0
+    end_event = asyncio.Event()
+
+    async def _fake_session(*_args: object) -> None:
+        nonlocal sessions
+        sessions += 1
+
+    async def _fake_idle(_bridge: Any, _seconds: float) -> None:  # noqa: ANN401
+        end_event.set()
+
+    monkeypatch.setattr(client, '_is_remote_control_allowed', lambda: False)
+    monkeypatch.setattr(
+        client,
+        '_resolve_target',
+        lambda **_kwargs: client.ConnectionTarget(MqttBrokerConfig(), None),
+    )
+    monkeypatch.setattr(client, '_is_broker_reachable', lambda _target: True)
+    monkeypatch.setattr(client, '_last_published', dict)
+    monkeypatch.setattr(client, '_session', _fake_session)
+    monkeypatch.setattr(client, '_idle', _fake_idle)
+    monkeypatch.setattr(client.store, 'dispatch', lambda *_args, **_kwargs: None)
+    register_mqtt_components(
+        'mqtt_commands',
+        lambda: [
+            MqttComponent(
+                component_id='cmd_notify',
+                platform='notify',
+                name='Notification',
+                command_channel='command/notify',
+            ),
+        ],
+    )
+
+    await client.bridge_task(end_event)
+
+    assert sessions == 0
+
+
+async def test_bridge_connects_to_retire_published_entities_when_control_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Turning control off with stale published entities must still announce once."""
+    sessions = 0
+    end_event = asyncio.Event()
+
+    async def _fake_session(*_args: object) -> None:
+        nonlocal sessions
+        sessions += 1
+        end_event.set()
+
+    monkeypatch.setattr(client, '_is_remote_control_allowed', lambda: False)
+    monkeypatch.setattr(
+        client,
+        '_resolve_target',
+        lambda **_kwargs: client.ConnectionTarget(MqttBrokerConfig(), None),
+    )
+    monkeypatch.setattr(client, '_is_broker_reachable', lambda _target: True)
+    monkeypatch.setattr(
+        client,
+        '_last_published',
+        lambda: {'cmd_notify': 'notify'},
+    )
+    monkeypatch.setattr(client, 'device_serial', lambda: 'abc')
+    monkeypatch.setattr(client, '_session', _fake_session)
+    monkeypatch.setattr(client.store, 'dispatch', lambda *_args, **_kwargs: None)
+    register_mqtt_components(
+        'mqtt_commands',
+        lambda: [
+            MqttComponent(
+                component_id='cmd_notify',
+                platform='notify',
+                name='Notification',
+                command_channel='command/notify',
+            ),
+        ],
+    )
+
+    await client.bridge_task(end_event)
+
+    assert sessions == 1
+
+
+async def test_unexpected_clean_exit_of_session_task_raises_mqtt_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A silent `client.messages` EOF must trigger backoff, not a 0 ms spin."""
+
+    class _EofClient(FakeSessionClient):
+        async def _drain(self) -> AsyncIterator[FakeMessage]:
+            if False:
+                yield FakeMessage(FakeTopic('unused'), b'')
+
+    fake = _EofClient()
+    monkeypatch.setattr(client.aiomqtt, 'Client', lambda **_kwargs: fake)
+    monkeypatch.setattr(client.store, 'dispatch', lambda *_args, **_kwargs: None)
+    bridge = _bridge()
+    target = client.ConnectionTarget(MqttBrokerConfig(), None)
+
+    with pytest.raises(client.aiomqtt.MqttError, match='Broker closed'):
+        await client._session('abc', target, bridge)  # noqa: SLF001

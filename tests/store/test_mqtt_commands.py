@@ -67,6 +67,18 @@ def test_notify_takes_the_raw_message_text(dispatched: list[Any]) -> None:
     assert isinstance(action, notifications.NotificationsAddAction)
     assert action.notification.content == 'The kettle boiled'
     assert action.notification.title == 'Home Assistant'
+    assert action.notification.id.startswith('mqtt:notify:')
+
+
+def test_notify_gives_each_notification_a_unique_id(dispatched: list[Any]) -> None:
+    """Back-to-back alerts must not overwrite each other in the drawer."""
+    assert _run('notify', b'Front door opened') is None
+    assert _run('notify', b'Kettle boiled') is None
+
+    first, second = dispatched
+    assert first.notification.id.startswith('mqtt:notify:')
+    assert second.notification.id.startswith('mqtt:notify:')
+    assert first.notification.id != second.notification.id
 
 
 def test_notify_cannot_smuggle_nested_actions(dispatched: list[Any]) -> None:
@@ -540,6 +552,33 @@ def test_notify_rich_defaults_are_a_plain_flash(dispatched: list[Any]) -> None:
     )
 
 
+def test_notify_rich_assigns_unique_ids_without_tag(dispatched: list[Any]) -> None:
+    """Untagged rich notifications never overwrite earlier unread alerts."""
+    assert _run('notify.rich', b'{"message": "first"}') is None
+    assert _run('notify.rich', b'{"message": "second"}') is None
+
+    first, second = dispatched
+    assert first.notification.id.startswith('mqtt:notify:')
+    assert second.notification.id.startswith('mqtt:notify:')
+    assert first.notification.id != second.notification.id
+
+
+def test_notify_rich_tag_scopes_id_under_mqtt_namespace(
+    dispatched: list[Any],
+) -> None:
+    """An optional `tag` lets an automation update one alert in place.
+
+    Always prefixed with `mqtt:notify:` so a remote caller cannot clobber a
+    pod system notification id like `docker_install`.
+    """
+    assert _run('notify.rich', b'{"message": "10 min", "tag": "garage"}') is None
+    assert _run('notify.rich', b'{"message": "20 min", "tag": "garage"}') is None
+
+    first, second = dispatched
+    assert first.notification.id == 'mqtt:notify:garage'
+    assert second.notification.id == 'mqtt:notify:garage'
+
+
 def test_notify_rich_without_an_icon_keeps_the_default(
     dispatched: list[Any],
 ) -> None:
@@ -597,6 +636,16 @@ def test_notify_rich_still_cannot_smuggle_actions(dispatched: list[Any]) -> None
             b'{"message": 4}',
             'message must be a string',
             id='non-string-message',
+        ),
+        pytest.param(
+            b'{"message": "hi", "tag": "   "}',
+            'tag must not be empty',
+            id='empty-tag',
+        ),
+        pytest.param(
+            b'{"message": "hi", "tag": 42}',
+            'tag must be a string',
+            id='non-string-tag',
         ),
     ],
 )

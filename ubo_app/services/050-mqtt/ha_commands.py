@@ -6,9 +6,8 @@ tests. Which commands are *offered* is decided by the caller.
 Not every command gets an entity. `ring.color` takes three channels, which no
 single stock platform expresses without a `light` — and a proper `light` needs
 `schema: json` (whose payload is HA's own `state`/`brightness`/`color` shape,
-not raw RGB) plus state reporting, which `RgbRingState` cannot provide: it holds
-only `is_busy`. So colour stays an automation-driven topic and the rest are
-entities.
+not raw RGB) plus colour state reporting, which `RgbRingState` does not track.
+So colour stays an automation-driven topic and the rest are entities.
 """
 
 from __future__ import annotations
