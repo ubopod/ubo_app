@@ -378,9 +378,8 @@ def _handle_report_image(event: CameraReportImageEvent) -> None:
         decoded_codes = [barcode.data.decode() for barcode in barcodes]
         if decoded_codes:
             logger.debug(
-                '[camera] pyzbar decoded %d barcode(s): %r',
+                '[camera] pyzbar decoded %d barcode(s)',
                 len(decoded_codes),
-                decoded_codes,
             )
             create_task(check_codes(codes=decoded_codes))
     except Exception:
