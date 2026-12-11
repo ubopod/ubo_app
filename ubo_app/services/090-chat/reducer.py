@@ -261,6 +261,7 @@ def reducer(
         # they don't keep the chat open.
         case AudioPlayAudioSequenceAction() if (
             state.is_active
+            and action.sample is not None
             and action.source is AudioSequenceSource.ASSISTANT_LIVE
         ):
             # First chunk queued — speaker is about to talk. Don't bump
