@@ -351,9 +351,14 @@ async def _fake_create_subprocess_exec(  # noqa: C901
                 await asyncio.sleep(1)
                 return f'{packet_size + 8} bytes from'.encode()
 
+            # The IP service reads with `readline()` (so it can race each read
+            # against its end event), like the real `StreamReader`.
+            async def readline(self: PingResponse) -> bytes:
+                return await self.__anext__()
+
         return Fake(
             _Fake__attrs={
-                'stdout': Fake(_Fake__aiter=PingResponse()),
+                'stdout': PingResponse(),
             },
         )
 

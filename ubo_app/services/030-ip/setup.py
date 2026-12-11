@@ -169,51 +169,103 @@ async def monitor_interfaces(end_event: asyncio.Event) -> None:
             await asyncio.sleep(1)
 
 
+async def _terminate_and_reap(
+    process: asyncio.subprocess.Process | None,
+) -> None:
+    if process is None:
+        return
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), timeout=2)
+        except TimeoutError:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+    else:
+        with suppress(Exception):
+            await process.wait()
+
+
+async def _stream_ping_stdout(
+    process: asyncio.subprocess.Process,
+    end_event: asyncio.Event,
+    received_lines: list[tuple[bytes, float]],
+    loop: asyncio.AbstractEventLoop,
+) -> None:
+    if not process.stdout:
+        return
+    end_waiter = asyncio.create_task(end_event.wait())
+    try:
+        while not end_event.is_set():
+            read_task = asyncio.create_task(process.stdout.readline())
+            done, _ = await asyncio.wait(
+                {read_task, end_waiter},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if end_waiter in done:
+                read_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await read_task
+                logger.debug('End event set, terminating ping process')
+                return
+            line = read_task.result()
+            if not line:
+                return
+            received_lines.append((line, loop.time()))
+    finally:
+        end_waiter.cancel()
+        with suppress(asyncio.CancelledError):
+            await end_waiter
+
+
+async def _run_ping_loop(
+    end_event: asyncio.Event,
+    received_lines: list[tuple[bytes, float]],
+    loop: asyncio.AbstractEventLoop,
+) -> None:
+    while not end_event.is_set():
+        process = None
+        try:
+            logger.debug('Starting ping subprocess to monitor internet connectivity')
+            process = await asyncio.create_subprocess_exec(
+                '/usr/bin/env',
+                'ping',
+                '8.8.8.8',
+                '-s',
+                '0',
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            await _stream_ping_stdout(process, end_event, received_lines, loop)
+            await _terminate_and_reap(process)
+            process = None
+            if end_event.is_set():
+                return
+            logger.warning('Ping process exited, restarting in 1 second...')
+            await asyncio.sleep(1)
+        except asyncio.CancelledError:
+            await _terminate_and_reap(process)
+            raise
+        except Exception:
+            logger.exception('Error in ping process, restarting in 1 second...')
+            await _terminate_and_reap(process)
+            await asyncio.sleep(1)
+        finally:
+            await _terminate_and_reap(process)
+
+
 async def monitor_connections(end_event: asyncio.Event) -> None:
     received_lines: list[tuple[bytes, float]] = []
     loop = asyncio.get_event_loop()
 
-    async def ping_process() -> None:
-        while not end_event.is_set():
-            process = None
-            try:
-                logger.debug(
-                    'Starting ping subprocess to monitor internet connectivity',
-                )
-                process = await asyncio.create_subprocess_exec(
-                    '/usr/bin/env',
-                    'ping',
-                    '8.8.8.8',
-                    '-s',
-                    '0',
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                )
-                if process.stdout:
-                    async for line in process.stdout:
-                        if end_event.is_set():
-                            logger.debug('End event set, terminating ping process')
-                            process.terminate()
-                            return
-                        received_lines.append((line, loop.time()))
-                # If we reach here, ping process exited - wait before retry
-                logger.warning(
-                    'Ping process exited, restarting in 1 second...',
-                    extra={'return_code': process.returncode if process else None},
-                )
-                await asyncio.sleep(1)
-            except Exception:
-                logger.exception('Error in ping process, restarting in 1 second...')
-                if process:
-                    with suppress(Exception):
-                        process.terminate()
-                await asyncio.sleep(1)
-
-    create_task(ping_process())
+    create_task(_run_ping_loop(end_event, received_lines, loop))
 
     previous_state = None
     while not end_event.is_set():
-        received_lines = [
+        # In place: `_run_ping_loop` holds a reference to this same list.
+        received_lines[:] = [
             line
             for line in received_lines
             if loop.time() - line[1] < PING_TIMEOUT
@@ -231,7 +283,7 @@ async def monitor_connections(end_event: asyncio.Event) -> None:
                 },
             )
             previous_state = is_connected
-        store.dispatch(IpSetIsConnectedAction(is_connected=is_connected))
+            store.dispatch(IpSetIsConnectedAction(is_connected=is_connected))
         await asyncio.sleep(0.25)
 
 
