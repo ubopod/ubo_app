@@ -244,7 +244,8 @@ def handle_upload_complete(event: FileUploadCompleteEvent) -> None:
 
     session.file_handle.close()
 
-    safe_filename = Path(session.filename).name or 'uploaded_file'
+    raw_name = Path(session.filename).name
+    safe_filename = raw_name if raw_name not in {'', '.', '..'} else 'uploaded_file'
 
     expected_chunks = set(range(session.total_chunks))
     if session.received_chunks != expected_chunks:
@@ -270,7 +271,13 @@ def handle_upload_complete(event: FileUploadCompleteEvent) -> None:
 
     if session.target_directory:
         # Move file to target directory
-        destination = Path(session.target_directory) / safe_filename
+        target_dir = Path(session.target_directory).resolve()
+        destination = (target_dir / safe_filename).resolve()
+        if destination.parent != target_dir:
+            with contextlib.suppress(OSError):
+                Path(session.temp_path).unlink()
+            _fail_upload(event.upload_id, 'Invalid upload destination path')
+            return
         shutil.move(session.temp_path, destination)
         store.dispatch(
             NotificationsAddAction(
