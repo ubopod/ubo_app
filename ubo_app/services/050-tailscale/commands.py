@@ -98,6 +98,22 @@ def install_tailscale() -> None:
     create_task(act())
 
 
+async def ensure_operator() -> bool:
+    """Re-grant the `ubo` user control of tailscaled, via the system manager.
+
+    `tailscale logout` deletes the profile that holds the operator, after which
+    an unprivileged `tailscale up` is refused. Returns whether it was granted.
+    """
+    result = await send_command('tailscale', 'set-operator', has_output=True)
+    if result != 'operator-set':
+        logger.warning(
+            'Tailscale: Failed to set operator',
+            extra={'result': result},
+        )
+        return False
+    return True
+
+
 def uninstall_tailscale() -> None:
     store.dispatch(TailscaleSetPendingAction())
 
