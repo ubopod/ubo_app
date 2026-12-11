@@ -6,11 +6,13 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ubo_handle import register
 
+    from ubo_app.utils.types import Subscriptions
 
-def setup() -> None:
+
+def setup() -> Subscriptions:
     from setup import init_service
 
-    init_service()
+    return init_service()
 
 
 register(
