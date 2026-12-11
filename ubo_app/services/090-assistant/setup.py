@@ -41,30 +41,13 @@ from system_prompt_menu import (
 
 from ubo_app.colors import DANGER_COLOR, INFO_COLOR, WARNING_COLOR
 from ubo_app.constants.assistant import (
-    ANTHROPIC_API_KEY_SECRET_ID,
-    ASSEMBLYAI_API_KEY_SECRET_ID,
-    CEREBRAS_API_KEY_SECRET_ID,
-    DEEPGRAM_API_KEY_SECRET_ID,
-    DEEPSEEK_API_KEY_SECRET_ID,
     DEFAULT_ELEVENLABS_TTS_VOICE,
     DEFAULT_ELEVENLABS_TTS_VOICE_LABEL,
     DEFAULT_LLM_OLLAMA_MODEL,
-    ELEVENLABS_API_KEY_SECRET_ID,
     ELEVENLABS_VOICE_ID,
     ELEVENLABS_VOICE_ID_PATTERN,
-    GENERIC_LLM_API_KEY_SECRET_ID,
-    GENERIC_LLM_BASE_URL_SECRET_ID,
-    GENERIC_LLM_MODEL_SECRET_ID,
-    GOOGLE_CLOUD_SERVICE_ACCOUNT_KEY_SECRET_ID,
-    GROK_API_KEY_SECRET_ID,
-    MISTRAL_API_KEY_SECRET_ID,
     MOONSHINE_DOWNLOAD_NOTIFICATION_ID,
     OLLAMA_RAM_LIMIT_NOTIFICATION_ID,
-    OPENAI_API_KEY_SECRET_ID,
-    OPENROUTER_API_KEY_SECRET_ID,
-    QWEN_API_KEY_SECRET_ID,
-    RIME_API_KEY_SECRET_ID,
-    VENICE_API_KEY_SECRET_ID,
 )
 from ubo_app.engines.abstraction.needs_setup_mixin import NeedsSetupMixin
 from ubo_app.engines.abstraction.remote_mixin import RemoteMixin
@@ -582,32 +565,9 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
     @store.autorun(
         lambda _: secrets_modification_time(),
     )
-    def secrets_monitor(_: float) -> dict[str, str | None]:
-        """Monitor secrets file changes and return current API keys."""
-        return {
-            'openai': secrets.read_secret(OPENAI_API_KEY_SECRET_ID),
-            'google_cloud': secrets.read_secret(
-                GOOGLE_CLOUD_SERVICE_ACCOUNT_KEY_SECRET_ID,
-            ),
-            'grok': secrets.read_secret(GROK_API_KEY_SECRET_ID),
-            'elevenlabs_key': secrets.read_secret(ELEVENLABS_API_KEY_SECRET_ID),
-            'elevenlabs_voice': secrets.read_secret(ELEVENLABS_VOICE_ID),
-            'cerebras': secrets.read_secret(CEREBRAS_API_KEY_SECRET_ID),
-            'anthropic': secrets.read_secret(ANTHROPIC_API_KEY_SECRET_ID),
-            'qwen': secrets.read_secret(QWEN_API_KEY_SECRET_ID),
-            'deepseek': secrets.read_secret(DEEPSEEK_API_KEY_SECRET_ID),
-            'openrouter': secrets.read_secret(OPENROUTER_API_KEY_SECRET_ID),
-            'mistral': secrets.read_secret(MISTRAL_API_KEY_SECRET_ID),
-            'venice': secrets.read_secret(VENICE_API_KEY_SECRET_ID),
-            'generic_llm_base_url': secrets.read_secret(
-                GENERIC_LLM_BASE_URL_SECRET_ID,
-            ),
-            'generic_llm_api_key': secrets.read_secret(GENERIC_LLM_API_KEY_SECRET_ID),
-            'generic_llm_model': secrets.read_secret(GENERIC_LLM_MODEL_SECRET_ID),
-            'deepgram': secrets.read_secret(DEEPGRAM_API_KEY_SECRET_ID),
-            'assemblyai': secrets.read_secret(ASSEMBLYAI_API_KEY_SECRET_ID),
-            'rime': secrets.read_secret(RIME_API_KEY_SECRET_ID),
-        }
+    def secrets_monitor(mtime: float) -> float:
+        """Monitor secrets file mtime as a refire trigger without exposing keys."""
+        return mtime
 
     def _deduped_providers(
         generic_llm_providers: tuple[GenericLLMProvider, ...] = (),
@@ -785,7 +745,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
     )
     def providers(
         data: tuple[
-            dict[str, str | None],
+            float,
             dict[str, bool],
             tuple[GenericLLMProvider, ...],
         ],
@@ -921,7 +881,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
         data: tuple[
             dict[str, bool],
             dict[AssistantLLMName, str],
-            dict[str, str | None],
+            float,
             dict[str, tuple[str, ...]],
             dict[str, bool],
             str,
@@ -1489,7 +1449,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
         ),
     )
     def stt_providers(
-        data: tuple[AssistantSTTName, dict[str, str | None], dict[str, bool]],
+        data: tuple[AssistantSTTName, float, dict[str, bool]],
     ) -> None:
         """Update dynamic menu for STT engine selection."""
         from engine_menu_builder import build_engine_menu
@@ -1522,7 +1482,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
     def llm_providers(
         data: tuple[
             AssistantLLMName,
-            dict[str, str | None],
+            float,
             dict[str, bool],
             tuple[GenericLLMProvider, ...],
             str,
@@ -3217,7 +3177,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
         ),
     )
     def tts_providers(
-        data: tuple[AssistantTTSName, dict[str, str | None], dict[str, bool]],
+        data: tuple[AssistantTTSName, float, dict[str, bool]],
     ) -> None:
         """Update dynamic menu for TTS engine selection."""
         from engine_menu_builder import build_engine_menu
@@ -3248,7 +3208,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
     def image_generator_providers(
         data: tuple[
             AssistantImageGeneratorName,
-            dict[str, str | None],
+            float,
             dict[str, bool],
         ],
     ) -> None:

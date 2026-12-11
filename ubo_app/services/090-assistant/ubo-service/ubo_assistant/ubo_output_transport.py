@@ -47,6 +47,9 @@ class UboOutputTransport(BaseOutputTransport):
         self._audio_assistance_index = self._video_assistance_index = 0
         # Dictionary to store resamplers for different input sample rates
         self._resamplers: dict[int, BaseAudioResampler] = {}
+        # Carry trailing single byte when a websocket TTS provider delivers an
+        # odd-length int16 PCM chunk so resampling never crashes on misaligned bytes.
+        self._resample_remainder: dict[int, bytes] = {}
         super().__init__(params, **kwargs)
 
     def _get_resampler_for_rate(self, input_rate: int) -> BaseAudioResampler:
@@ -72,6 +75,8 @@ class UboOutputTransport(BaseOutputTransport):
             # utterance (pipecat's own output transport resets the same way).
             for resampler in self._resamplers.values():
                 await resampler.reset()
+            if hasattr(self, '_resample_remainder'):
+                self._resample_remainder.clear()
         # NB: don't dispatch a ``sample=None`` sentinel on ``TTSStoppedFrame``
         # here. In the live pipeline that frame fires after *each utterance*
         # (per sentence), not at the end of the conversation turn — emitting
@@ -85,10 +90,21 @@ class UboOutputTransport(BaseOutputTransport):
             target_sample_rate = 48000  # UBO target sample rate
 
             if frame.sample_rate != target_sample_rate:
-                # Resample using our custom resampler management
+                # Resample using our custom resampler management, keeping
+                # int16 PCM sample alignment across odd-length chunks.
+                if not hasattr(self, '_resample_remainder'):
+                    self._resample_remainder = {}
+                audio = (
+                    self._resample_remainder.pop(frame.sample_rate, b'') + frame.audio
+                )
+                if len(audio) % 2:
+                    self._resample_remainder[frame.sample_rate] = audio[-1:]
+                    audio = audio[:-1]
+                if not audio:
+                    return
                 resampler = self._get_resampler_for_rate(frame.sample_rate)
                 resampled_audio = await resampler.resample(
-                    frame.audio,
+                    audio,
                     frame.sample_rate,
                     target_sample_rate,
                 )
