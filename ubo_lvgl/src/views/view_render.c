@@ -177,8 +177,17 @@ static bool label_is_url(const char *s)
 static void build_qr(lv_obj_t *parent, const char *value, const char *label,
                      const char *caption)
 {
+    /* 132px on the 240px reference panel, scaled with the rest of the UI so a
+     * larger panel (the C6's 368x448) gets a proportionally larger code; capped
+     * to the panel width, border included. */
+    const int border = UBO_SCALE(4);
+    int size = UBO_SCALE(132);
+    if (size > UBO_W - 2 * border) {
+        size = UBO_W - 2 * border;
+    }
+
     lv_obj_t *qr = lv_qrcode_create(parent);
-    lv_qrcode_set_size(qr, 132);
+    lv_qrcode_set_size(qr, size);
     lv_qrcode_set_dark_color(qr, lv_color_black());
     lv_qrcode_set_light_color(qr, lv_color_white());
     if (value && value[0]) {
@@ -186,7 +195,7 @@ static void build_qr(lv_obj_t *parent, const char *value, const char *label,
     }
     /* White quiet zone so the panel's black background doesn't crowd the code. */
     lv_obj_set_style_border_color(qr, lv_color_white(), 0);
-    lv_obj_set_style_border_width(qr, 4, 0);
+    lv_obj_set_style_border_width(qr, border, 0);
 
     if (label && label[0] && !label_is_url(label)) {
         lv_obj_t *l = lv_label_create(parent);
