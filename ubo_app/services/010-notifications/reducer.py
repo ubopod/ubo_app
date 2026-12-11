@@ -160,7 +160,7 @@ def reducer(
             new_notifications = [
                 notification
                 for notification in state.notifications
-                if notification is not action.notification
+                if notification.id != action.notification.id
             ]
             return CompleteReducerResult(
                 state=replace(
