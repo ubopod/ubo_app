@@ -8,7 +8,9 @@ the terminal (foot) and one Chromium per browser output as needed.
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ubo_app.constants import USERNAME, WEB_UI_LISTEN_PORT
 from ubo_app.store.services.kiosk import (
@@ -74,13 +76,21 @@ def _browser_profile_dir(field_name: str) -> str:
     return str(KIOSK_CONFIG_DIR / f'chromium-{field_name}')
 
 
+def _is_safe_http_url(url: str) -> bool:
+    """Return True if *url* is a single-line http(s) URL with a host."""
+    if not url or any(ch in url for ch in ('\r', '\n', '\x00')):
+        return False
+    parsed = urlsplit(url)
+    return parsed.scheme in {'http', 'https'} and bool(parsed.netloc)
+
+
 def _resolve_url(
     dashboard_id: str | None,
     dashboards: tuple[KioskDashboard, ...],
 ) -> str:
     """Resolve a selection's dashboard id to its URL, defaulting to the Web UI."""
     for dashboard in dashboards:
-        if dashboard.id == dashboard_id:
+        if dashboard.id == dashboard_id and _is_safe_http_url(dashboard.url):
             return dashboard.url
     return f'http://localhost:{WEB_UI_LISTEN_PORT}'
 
@@ -143,26 +153,30 @@ def generate_clients_script(
 
     lines: list[str] = ['#!/bin/bash', 'set -u', '']
 
+    quoted_user = shlex.quote(USERNAME)
+
     # One foot per terminal output, each pinned to its output by a distinct
     # app-id — a single shared instance would only ever show on one screen.
     for field_name in terminal_ports:
         foot_cmd = (
-            f'foot --app-id={_terminal_app_id(field_name)} -- login -f {USERNAME}'
+            f'foot --app-id={_terminal_app_id(field_name)} -- login -f {quoted_user}'
         )
         lines += [f'{foot_cmd} &', '']
 
     for field_name, selection in browser_ports:
         url = _resolve_url(selection.dashboard_id, dashboards)
         profile_dir = _browser_profile_dir(field_name)
+        quoted_profile_dir = shlex.quote(profile_dir)
+        quoted_url = shlex.quote(url)
         chromium_cmd = (
             f'{CHROMIUM_BIN} {CHROMIUM_KIOSK_FLAGS} '
-            f'--user-data-dir={profile_dir} '
-            f'--class={_browser_app_id(field_name)} --kiosk "{url}"'
+            f'--user-data-dir={quoted_profile_dir} '
+            f'--class={_browser_app_id(field_name)} --kiosk {quoted_url}'
         )
         lines += [
             '(',
             '    while true; do',
-            f'        prefs="{profile_dir}/Default/Preferences"',
+            f'        prefs={shlex.quote(f"{profile_dir}/Default/Preferences")}',
             f'        [ -f "$prefs" ] && {_PREFS_RESET_SED}',
             f'        {chromium_cmd}',
             '        sleep 2',
