@@ -98,21 +98,14 @@ async def _run_docker_command(
     *args: str,
 ) -> tuple[int | None, str]:
     """Run a docker command with timeout, killing the process on timeout."""
-    process = await asyncio.subprocess.create_subprocess_exec(
+    from ubo_app.utils.process import run_subprocess
+
+    returncode, stdout_bytes, _ = await run_subprocess(
         *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        timeout=_DOCKER_COMMAND_TIMEOUT,
     )
-    try:
-        await asyncio.wait_for(process.wait(), timeout=_DOCKER_COMMAND_TIMEOUT)
-    except TimeoutError:
-        process.kill()
-        await process.wait()
-        raise
-    output = ''
-    if process.stdout and process.returncode == 0:
-        output = (await process.stdout.read()).decode()
-    return process.returncode, output
+    output = stdout_bytes.decode(errors='replace') if returncode == 0 else ''
+    return returncode, output
 
 
 async def _get_docker_status() -> str:
@@ -510,8 +503,8 @@ async def init_service() -> Subscriptions:  # noqa: C901, PLR0915
 
         _.append(handle_error)
 
-    store.subscribe_event(WebUIInitializeEvent, initialize)
-    store.subscribe_event(
+    unsub_init = store.subscribe_event(WebUIInitializeEvent, initialize)
+    unsub_clear = store.subscribe_event(
         NotificationsClearEvent,
         _close_hotspot_qr_on_notification_cleared,
     )
@@ -537,4 +530,4 @@ async def init_service() -> Subscriptions:  # noqa: C901, PLR0915
     async def cleanup() -> None:
         shutdown_event.set()
 
-    return [cleanup]
+    return [cleanup, unsub_init, unsub_clear]
