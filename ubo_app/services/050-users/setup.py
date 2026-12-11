@@ -37,7 +37,6 @@ from ubo_app.store.services.users import (
     UsersState,
     UserState,
 )
-from ubo_app.utils.async_ import create_task
 from ubo_app.utils.bus_provider import get_system_bus
 from ubo_app.utils.dbus_interfaces import AccountsInterface, UserInterface
 from ubo_app.utils.server import send_command
@@ -96,12 +95,25 @@ later.""",
 
 async def delete_account(event: UsersDeleteUserEvent) -> None:
     """Delete a user account."""
+    if event.id == 'ubo':
+        logger.warning('Refusing to delete protected user account "ubo"')
+        return
+
     loop = asyncio.get_running_loop()
     notification_future: Future[None] = loop.create_future()
+
+    def _confirm() -> None:
+        if not notification_future.done():
+            notification_future.set_result(None)
+
+    def _cancel() -> None:
+        if not notification_future.done():
+            notification_future.cancel()
+
     store.dispatch(
         NotificationsAddAction(
             notification=Notification(
-                id='qrcode',
+                id=f'users:delete:{event.id}',
                 icon='󰀕',
                 title='Users',
                 content=f'Delete user "{event.id}"?',
@@ -114,11 +126,7 @@ async def delete_account(event: UsersDeleteUserEvent) -> None:
                 expiration_timestamp=time.time(),
                 actions=[
                     create_notification_action(
-                        action=lambda: loop.call_soon_threadsafe(
-                            notification_future.set_result,
-                            None,
-                        )
-                        and None,
+                        action=lambda: loop.call_soon_threadsafe(_confirm) and None,
                         icon='󰀍',
                         dismiss_notification=True,
                     ),
@@ -126,15 +134,33 @@ async def delete_account(event: UsersDeleteUserEvent) -> None:
                 show_dismiss_action=False,
                 dismiss_on_close=True,
                 on_close_id=register_auto_callback(
-                    lambda: loop.call_soon_threadsafe(notification_future.cancel),
+                    lambda: loop.call_soon_threadsafe(_cancel),
                 ),
             ),
         ),
     )
 
-    await notification_future
+    try:
+        await notification_future
+    except asyncio.CancelledError:
+        return
 
-    await send_command('users', 'delete', event.id)
+    result = await send_command('users', 'delete', event.id, has_output=True)
+    if not result:
+        store.dispatch(
+            NotificationsAddAction(
+                notification=Notification(
+                    title='Users',
+                    content=f'Failed to delete user "{event.id}".',
+                    importance=Importance.MEDIUM,
+                    icon='󰀕',
+                    display_type=NotificationDisplayType.STICKY,
+                    color=DANGER_COLOR,
+                ),
+            ),
+        )
+        return
+
     store.dispatch(
         NotificationsAddAction(
             notification=Notification(
@@ -238,11 +264,36 @@ def _register_user_detail_actions(users: Sequence[UserState]) -> None:
         aids = [
             f'users:open-user:{uid}',
             f'users:reset-password:{uid}',
-            f'users:delete:{uid}',
         ]
-        register_action(aids[0], _make_open_handler(uid))
-        register_action(aids[1], _make_reset_handler(uid))
-        register_action(aids[2], _make_delete_handler(uid))
+        register_action(aids[0], _make_open_handler(uid), allow_reregister=True)
+        register_action(aids[1], _make_reset_handler(uid), allow_reregister=True)
+
+        detail_items: list[MenuItemData] = [
+            MenuItemData(
+                key=f'users:reset-password:{uid}',
+                label='Reset Password',
+                icon='󰯄',
+                action_id=f'users:reset-password:{uid}',
+                background_color=WARNING_COLOR,
+            ),
+        ]
+        if user.is_removable:
+            delete_aid = f'users:delete:{uid}'
+            aids.append(delete_aid)
+            register_action(
+                delete_aid,
+                _make_delete_handler(uid),
+                allow_reregister=True,
+            )
+            detail_items.append(
+                MenuItemData(
+                    key=delete_aid,
+                    label='Delete',
+                    icon='󰀕',
+                    action_id=delete_aid,
+                    background_color=DANGER_COLOR,
+                ),
+            )
         _user_detail_action_ids.extend(aids)
 
         # Create dynamic menu for user detail page
@@ -250,22 +301,7 @@ def _register_user_detail_actions(users: Sequence[UserState]) -> None:
             UpdateDynamicMenuAction(
                 menu_id=f'users:user:{uid}',
                 title=uid,
-                items=(
-                    MenuItemData(
-                        key=f'users:reset-password:{uid}',
-                        label='Reset Password',
-                        icon='󰯄',
-                        action_id=f'users:reset-password:{uid}',
-                        background_color=WARNING_COLOR,
-                    ),
-                    MenuItemData(
-                        key=f'users:delete:{uid}',
-                        label='Delete',
-                        icon='󰀕',
-                        action_id=f'users:delete:{uid}',
-                        background_color=DANGER_COLOR,
-                    ),
-                ),
+                items=tuple(detail_items),
             ),
         )
 
@@ -317,6 +353,14 @@ def update_users_dynamic_menu(state: UsersState) -> None:
             placeholder='Loading...' if state.users is None else '',
         ),
     )
+
+
+def _make_task_canceller(*tasks: asyncio.Task[None]) -> Callable[[], None]:
+    def _cancel() -> None:
+        for task in tasks:
+            task.cancel()
+
+    return _cancel
 
 
 async def init_service() -> Subscriptions:
@@ -379,10 +423,12 @@ async def init_service() -> Subscriptions:
             logger.info('User deleted', extra={'path': path})
             store.dispatch(UsersSetUsersAction(users=await get_users()))
 
+    added_task = asyncio.create_task(monitor_user_added())
+    deleted_task = asyncio.create_task(monitor_user_deleted())
+
     return [
         store.subscribe_event(UsersCreateUserEvent, create_account),
         store.subscribe_event(UsersDeleteUserEvent, delete_account),
         store.subscribe_event(UsersResetPasswordEvent, reset_password),
-        create_task(monitor_user_added()).cancel,
-        create_task(monitor_user_deleted()).cancel,
+        _make_task_canceller(added_task, deleted_task),
     ]
