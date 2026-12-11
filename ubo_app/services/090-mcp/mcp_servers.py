@@ -47,8 +47,16 @@ def _resolve_server_dir(server_id: str) -> Path:
 
     """
     base = MCP_SERVERS_PATH.resolve()
-    server_dir = (MCP_SERVERS_PATH / server_id).resolve()
-    if not server_dir.is_relative_to(base):
+    if (
+        not server_id
+        or server_id in {'.', '..'}
+        or '/' in server_id
+        or '\\' in server_id
+    ):
+        msg = f'Refusing MCP server path outside the config directory: {server_id!r}'
+        raise ValueError(msg)
+    server_dir = (base / server_id).resolve()
+    if server_dir.parent != base:
         msg = f'Refusing MCP server path outside the config directory: {server_id!r}'
         raise ValueError(msg)
     return server_dir
