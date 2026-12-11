@@ -137,7 +137,7 @@ class AudioManager:
         self.has_speakers = False
         self.has_microphones = False
 
-        self.playback_mute = True
+        self.playback_mute = False
         self.playback_volume = 0.1
         self.capture_volume = 0.1
 
@@ -160,6 +160,7 @@ class AudioManager:
             self.has_microphones = True
 
         self._is_closed = False
+        self._is_finding_card = False
         self._input_pcm: Any = None
         self._read_executor: ThreadPoolExecutor | None = None
         self._capture_stop = Event()
@@ -213,48 +214,56 @@ class AudioManager:
 
     async def find_card_index(self) -> None:
         """Find the card index of the audio device."""
-        self.card_index = None
-        if not self.has_speakers and not self.has_microphones:
+        if self._is_closed or self._is_finding_card:
             return
-        async for attempt in AsyncRetrying(
-            stop=stop_after_attempt(3),
-            wait=wait_fixed(1),
-            retry=retry_if_exception(lambda e: isinstance(e, StopIteration)),
-        ):
-            with attempt:
-                # Get the card index of the audio device
-                cards = alsaaudio.cards()
-                logger.debug(
-                    'Audio - Available ALSA cards',
-                    extra={'cards': cards},
-                )
-                self.card_index = cards.index(
-                    next(card for card in cards if 'wm8960' in card),
-                )
-            if attempt.retry_state.outcome and isinstance(
-                attempt.retry_state.outcome.exception(),
-                StopIteration,
+        self._is_finding_card = True
+        try:
+            self.card_index = None
+            if not self.has_speakers and not self.has_microphones:
+                return
+            async for attempt in AsyncRetrying(
+                stop=stop_after_attempt(3),
+                wait=wait_fixed(1),
+                retry=retry_if_exception(lambda e: isinstance(e, StopIteration)),
             ):
-                report_service_error(exception=attempt.retry_state.outcome.exception())
-                await send_command('audio', 'failure_report', has_output=True)
+                with attempt:
+                    # Get the card index of the audio device
+                    cards = alsaaudio.cards()
+                    logger.debug(
+                        'Audio - Available ALSA cards',
+                        extra={'cards': cards},
+                    )
+                    self.card_index = cards.index(
+                        next(card for card in cards if 'wm8960' in card),
+                    )
+                if attempt.retry_state.outcome and isinstance(
+                    attempt.retry_state.outcome.exception(),
+                    StopIteration,
+                ):
+                    report_service_error(
+                        exception=attempt.retry_state.outcome.exception(),
+                    )
+                    await send_command('audio', 'failure_report', has_output=True)
+                else:
+                    break
             else:
-                break
-        else:
-            logger.error(
-                'Audio - Failed to find the card index after multiple trials',
+                logger.error(
+                    'Audio - Failed to find the card index after multiple trials',
+                )
+                return
+            logger.debug(
+                'Audio - Selected card index',
+                extra={
+                    'card_index': self.card_index,
+                    'card_name': alsaaudio.cards()[self.card_index],
+                },
             )
-            return
-        logger.debug(
-            'Audio - Selected card index',
-            extra={
-                'card_index': self.card_index,
-                'card_name': alsaaudio.cards()[self.card_index],
-            },
-        )
-        # In case they were set before the card was initialized
-        self.set_playback_mute(mute=self.playback_mute)
-        self.set_playback_volume(self.playback_volume)
-        self.set_capture_volume(self.capture_volume)
+            # In case they were set before the card was initialized
+            self.set_playback_mute(mute=self.playback_mute)
+            self.set_playback_volume(self.playback_volume)
+            self.set_capture_volume(self.capture_volume)
+        finally:
+            self._is_finding_card = False
 
     async def play_file(self, filename: str) -> None:
         """Play a waveform audio file.
@@ -838,18 +847,20 @@ class AudioManager:
                 return
 
             try:
+                mute_flag = 1 if mute else 0
                 mixer = alsaaudio.Mixer(
                     control='Right Output Mixer PCM',
                     cardindex=self.card_index,
                 )
-                mixer.setmute(0)
+                mixer.setmute(mute_flag)
                 mixer = alsaaudio.Mixer(
                     control='Left Output Mixer PCM',
                     cardindex=self.card_index,
                 )
-                mixer.setmute(0)
+                mixer.setmute(mute_flag)
             except alsaaudio.ALSAAudioError:
-                create_task(self.find_card_index())
+                if not self._is_finding_card and not self._is_closed:
+                    create_task(self.find_card_index())
 
     def set_playback_volume(self, volume: float = 0.8) -> None:
         """Set the playback volume of the audio output.
@@ -895,7 +906,8 @@ class AudioManager:
                     alsaaudio.PCM_PLAYBACK,
                 )
             except alsaaudio.ALSAAudioError:
-                create_task(self.find_card_index())
+                if not self._is_finding_card and not self._is_closed:
+                    create_task(self.find_card_index())
 
     def set_capture_volume(self, volume: float = 0.8) -> None:
         """Set the capture volume of the audio output.
@@ -913,7 +925,11 @@ class AudioManager:
         try:
             # Assume pulseaudio is installed
             mixer = alsaaudio.Mixer(control='Capture')
-            mixer.setrec(round(volume * 100))
+            mixer.setvolume(
+                round(volume * 100),
+                alsaaudio.MIXER_CHANNEL_ALL,
+                alsaaudio.PCM_CAPTURE,
+            )
         except alsaaudio.ALSAAudioError:
             # Seems like pulseaudio is not installed, so we directly use device mixers
             if self.card_index is None or not self.has_microphones:
@@ -927,4 +943,5 @@ class AudioManager:
                     alsaaudio.PCM_CAPTURE,
                 )
             except alsaaudio.ALSAAudioError:
-                create_task(self.find_card_index())
+                if not self._is_finding_card and not self._is_closed:
+                    create_task(self.find_card_index())
