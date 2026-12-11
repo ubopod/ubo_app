@@ -15,7 +15,7 @@ import re
 from constants import DISCOVERY_PREFIX
 
 from ubo_app.store.services.mqtt import COMMAND_SEGMENT
-from ubo_app.utils.eeprom import read_serial_number
+from ubo_app.utils.eeprom import UNAVAILABLE_SERIAL_NUMBER, read_serial_number
 from ubo_app.utils.pod_id import get_pod_id
 
 
@@ -26,7 +26,10 @@ def sanitize(value: str) -> str:
 
 def device_serial() -> str:
     """Return a stable id for this pod, used in topics and entity unique-ids."""
-    return sanitize(read_serial_number() or get_pod_id(with_default=True))
+    serial = read_serial_number()
+    if not serial or serial == UNAVAILABLE_SERIAL_NUMBER:
+        serial = get_pod_id(with_default=True)
+    return sanitize(serial)
 
 
 def availability_topic(serial: str) -> str:

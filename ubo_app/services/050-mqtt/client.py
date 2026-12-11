@@ -76,6 +76,7 @@ if TYPE_CHECKING:
 _queue: asyncio.Queue[MqttPublishEvent] | None = None
 _announce_event: asyncio.Event | None = None
 _settings_changed: asyncio.Event | None = None
+_bridge_loop: asyncio.AbstractEventLoop | None = None
 _last_overflow_log = 0.0
 
 
@@ -282,16 +283,31 @@ def enqueue(event: MqttPublishEvent) -> None:
 
 def request_announce() -> None:
     """Ask the live session to rebuild and republish the discovery payload."""
-    if _announce_event is not None:
-        _announce_event.set()
+    event = _announce_event
+    loop = _bridge_loop
+    if event is None:
+        return
+    if loop is not None and not loop.is_closed():
+        loop.call_soon_threadsafe(event.set)
+    else:
+        event.set()
 
 
 def request_reconnect() -> None:
     """Tell the supervisor the settings it connected with have changed."""
-    # The password may be among what changed; the next resolve re-reads it.
-    _password_cache.clear()
-    if _settings_changed is not None:
-        _settings_changed.set()
+    event = _settings_changed
+    loop = _bridge_loop
+
+    def _apply() -> None:
+        # The password may be among what changed; the next resolve re-reads it.
+        _password_cache.clear()
+        if event is not None:
+            event.set()
+
+    if loop is not None and not loop.is_closed():
+        loop.call_soon_threadsafe(_apply)
+    else:
+        _apply()
 
 
 @store.with_state(lambda state: state.mqtt.published_components)
@@ -755,7 +771,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
     until at least one service has contributed an entity *and* the configured
     broker looks reachable.
     """
-    global _announce_event, _scope, _settings_changed  # noqa: PLW0603
+    global _announce_event, _bridge_loop, _scope, _settings_changed  # noqa: PLW0603
 
     bridge = BridgeState(
         queue=asyncio.Queue(maxsize=OUTBOUND_QUEUE_SIZE),
@@ -767,6 +783,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
     )
     # `_queue` is deliberately *not* set here — `_accept_publishes` opens it only
     # while a session is live, so a producer cannot fill it while disconnected.
+    _bridge_loop = asyncio.get_running_loop()
     _announce_event = bridge.announce_event
     _settings_changed = bridge.settings_changed
     _scope = bridge.scope
@@ -844,6 +861,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
             else:
                 backoff = RECONNECT_MIN
     finally:
+        _bridge_loop = None
         _announce_event = None
         _settings_changed = None
         _scope = None
