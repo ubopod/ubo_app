@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ParamSpec
 
 from audio_manager import AudioManager
-from output_manager import apply_output, watch_lineout_jack
+from output_manager import apply_output_with_retry, watch_lineout_jack
 from output_menu import register_output_menu
 
 from ubo_app.colors import DANGER_COLOR, SUCCESS_COLOR, WARNING_COLOR
@@ -142,11 +142,18 @@ def _init_output_routing() -> Subscriptions:
         ),
     ]
 
+    def no_pending_retry() -> None:
+        pass
+
+    cancel_pending_retry: Callable[[], None] = no_pending_retry
+
     @store.autorun(lambda state: state.audio.selected_output)
     def apply_selected_output(output: AudioOutput) -> None:
         # Fires once at registration too, which re-asserts the persisted choice
         # over whatever port PipeWire restored on its own at boot.
-        apply_output(output)
+        nonlocal cancel_pending_retry
+        cancel_pending_retry()
+        cancel_pending_retry = apply_output_with_retry(output)
 
     stop_watching_lineout_jack = watch_lineout_jack(
         lambda is_inserted: store.dispatch(
@@ -157,6 +164,7 @@ def _init_output_routing() -> Subscriptions:
     return [
         *persistent_subscriptions,
         apply_selected_output.unsubscribe,
+        lambda: cancel_pending_retry(),
         stop_watching_lineout_jack,
         register_output_menu(),
     ]

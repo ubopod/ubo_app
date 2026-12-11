@@ -184,6 +184,22 @@ def reducer(
             # current level (on startup, or a repeated edge) must not undo a
             # manual selection the user made since the jack last moved.
             if action.is_inserted == state.is_lineout_jack_inserted:
+                # Except a lineout selection with the socket empty: the boot
+                # report repeats the default level, so a persisted lineout
+                # would otherwise strand playback on the unpowered amp.
+                if (
+                    state.is_lineout_auto_switch_enabled
+                    and not action.is_inserted
+                    and state.selected_output == AudioOutput.LINEOUT
+                ):
+                    return CompleteReducerResult(
+                        state=state,
+                        actions=[
+                            AudioSelectOutputAction(
+                                output=AudioOutput.UBO_SPEAKERS,
+                            ),
+                        ],
+                    )
                 return state
             new_state = state(is_lineout_jack_inserted=action.is_inserted)
             if not new_state.is_lineout_auto_switch_enabled:
