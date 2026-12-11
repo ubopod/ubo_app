@@ -18,6 +18,8 @@ async def log_async_process(
     *,
     title: str = 'Error',
     message: str,
+    stdout: bytes | None = None,
+    stderr: bytes | None = None,
 ) -> DispatchParameters:
     """Log the output of the process if it fails.
 
@@ -26,14 +28,26 @@ async def log_async_process(
     process: Process - The process to log the output of.
     title: str - The title of the notification.
     message: str - The message to display in the notification.
+    stdout: bytes | None - Pre-captured stdout from ``communicate()``, if any.
+    stderr: bytes | None - Pre-captured stderr from ``communicate()``, if any.
 
     """
     if process.returncode != 0:
         logs = '\n'
-        if process.stdout:
-            logs += '------\nstdout:\n' + (await process.stdout.read()).decode()
-        if process.stderr:
-            logs += '------\nstderr:\n' + (await process.stderr.read()).decode()
+        if stdout is not None:
+            logs += '------\nstdout:\n' + stdout.decode(errors='replace')
+        elif process.stdout:
+            logs += (
+                '------\nstdout:\n'
+                + (await process.stdout.read()).decode(errors='replace')
+            )
+        if stderr is not None:
+            logs += '------\nstderr:\n' + stderr.decode(errors='replace')
+        elif process.stderr:
+            logs += (
+                '------\nstderr:\n'
+                + (await process.stderr.read()).decode(errors='replace')
+            )
         report_service_error(context={'message': logs})
         return (
             NotificationsAddAction(
