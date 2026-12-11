@@ -437,6 +437,14 @@ root = "ubo_app/services/000-keypad"
 extraPaths = ["."]
 
 [[tool.pyright.executionEnvironments]]
+root = "ubo_app/services/000-system-metrics"
+extraPaths = ["."]
+
+[[tool.pyright.executionEnvironments]]
+root = "ubo_app/services/010-localization"
+extraPaths = ["."]
+
+[[tool.pyright.executionEnvironments]]
 root = "ubo_app/services/010-notifications"
 extraPaths = ["."]
 
@@ -493,6 +501,10 @@ root = "ubo_app/services/050-ssh"
 extraPaths = ["."]
 
 [[tool.pyright.executionEnvironments]]
+root = "ubo_app/services/050-tailscale"
+extraPaths = ["."]
+
+[[tool.pyright.executionEnvironments]]
 root = "ubo_app/services/050-users"
 extraPaths = ["."]
 
@@ -509,11 +521,19 @@ root = "ubo_app/services/090-assistant"
 extraPaths = ["."]
 
 [[tool.pyright.executionEnvironments]]
+root = "ubo_app/services/090-chat"
+extraPaths = ["."]
+
+[[tool.pyright.executionEnvironments]]
 root = "ubo_app/services/090-file-system"
 extraPaths = ["."]
 
 [[tool.pyright.executionEnvironments]]
 root = "ubo_app/services/090-infrared"
+extraPaths = ["."]
+
+[[tool.pyright.executionEnvironments]]
+root = "ubo_app/services/090-mcp"
 extraPaths = ["."]
 
 [[tool.pyright.executionEnvironments]]
