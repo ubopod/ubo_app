@@ -137,12 +137,9 @@ class WyomingRuntime:
         self._engines: EnginesServer | None = None
         self._zeroconf = _ZeroconfRegistry()
         self._configuration: tuple[object, ...] | None = None
-        # Starting a listener dispatches a status action, and this runtime's
-        # autorun observes the slice that status lives in — so a reconcile
-        # re-triggers itself before it has recorded what it applied. Without
-        # serializing, the two passes overlap on the same fixed ports and the
-        # loser dies with EADDRINUSE, leaving the runtime with no listeners
-        # while the winner's socket stays bound and answering.
+        self._closed = False
+        # Serialize reconcile() and close() so teardown cannot race an in-flight
+        # listener startup and leak bound sockets or Zeroconf registrations.
         self._lock = asyncio.Lock()
 
     async def reconcile(self, state: WyomingState) -> None:
@@ -153,32 +150,44 @@ class WyomingRuntime:
             state.access_policies,
             state.is_zeroconf_enabled,
         )
+        await self.reconcile_config(configuration)
+
+    async def reconcile_config(
+        self,
+        configuration: tuple[bool, bool, tuple[WyomingAccessPolicy, ...], bool],
+    ) -> None:
+        """Restart listeners only when the 4-field configuration tuple changes."""
         async with self._lock:
-            await self._reconcile(state, configuration)
+            if self._closed:
+                return
+            await self._reconcile(configuration)
 
     async def _reconcile(
         self,
-        state: WyomingState,
-        configuration: tuple[object, ...],
+        configuration: tuple[bool, bool, tuple[WyomingAccessPolicy, ...], bool],
     ) -> None:
-        # This autorun observes the whole slice, so it also fires on every
-        # satellite and engine status report. Compare before resolving anything
-        # to keep those transitions off the Docker daemon. Inside the lock, so a
-        # pass that queued behind the one which applied this very configuration
-        # short-circuits instead of pointlessly restarting the listeners.
         if configuration == self._configuration:
             return
+        (
+            is_satellite_enabled,
+            is_engines_enabled,
+            access_policies,
+            is_zeroconf_enabled,
+        ) = configuration
         # Recorded only once the listeners are actually up, so a failed attempt
         # is retried by the next reconcile instead of being cached as done.
         self._configuration = None
         await self._stop_servers()
 
-        access = PeerAccess(policies=state.access_policies)
+        access = PeerAccess(policies=access_policies)
         if access.wants_docker_networks:
             access = PeerAccess(
-                policies=state.access_policies,
+                policies=access_policies,
                 docker_networks=await resolve_bridge_subnets(),
             )
+
+        if self._closed:
+            return
 
         if not access.is_configured:
             logger.warning(
@@ -188,14 +197,14 @@ class WyomingRuntime:
             return
 
         try:
-            if state.is_satellite_enabled:
+            if is_satellite_enabled:
                 self._satellite = SatelliteServer(
                     host=access.host,
                     port=WYOMING_SATELLITE_LISTEN_PORT,
                     access=access,
                 )
                 await self._satellite.start()
-            if state.is_engines_enabled:
+            if is_engines_enabled:
                 self._engines = EnginesServer(
                     host=access.host,
                     port=WYOMING_ENGINES_LISTEN_PORT,
@@ -208,17 +217,17 @@ class WyomingRuntime:
             await self._stop_servers()
             return
 
-        if state.access_policies and state.is_zeroconf_enabled:
+        if access_policies and is_zeroconf_enabled:
             await self._zeroconf.start(
                 tuple(
                     service
                     for enabled, service in (
                         (
-                            state.is_satellite_enabled,
+                            is_satellite_enabled,
                             ('satellite', WYOMING_SATELLITE_LISTEN_PORT),
                         ),
                         (
-                            state.is_engines_enabled,
+                            is_engines_enabled,
                             ('engines', WYOMING_ENGINES_LISTEN_PORT),
                         ),
                     )
@@ -254,11 +263,13 @@ class WyomingRuntime:
 
     async def close(self) -> None:
         """Close network state during service teardown."""
-        self._configuration = None
-        # The microphone icon belongs to the audio service now, so it outlives
-        # this one — release its colour rather than leaving it reading as live.
-        store.dispatch(AudioReportRemoteCaptureAction(is_active=False))
-        await self._stop_servers()
+        self._closed = True
+        async with self._lock:
+            self._configuration = None
+            # The microphone icon belongs to the audio service now, so it outlives
+            # this one — release its colour rather than leaving it reading as live.
+            store.dispatch(AudioReportRemoteCaptureAction(is_active=False))
+            await self._stop_servers()
 
 
 def _register_persistence() -> None:
@@ -645,9 +656,18 @@ async def init_service() -> Subscriptions:
     )
     _dispatch_satellites_menu()
 
-    @store.autorun(lambda state: state.wyoming)
-    async def _reconcile(state: WyomingState) -> None:
-        await runtime.reconcile(state)
+    @store.autorun(
+        lambda state: (
+            state.wyoming.is_satellite_enabled,
+            state.wyoming.is_engines_enabled,
+            state.wyoming.access_policies,
+            state.wyoming.is_zeroconf_enabled,
+        ),
+    )
+    async def _reconcile(
+        configuration: tuple[bool, bool, tuple[WyomingAccessPolicy, ...], bool],
+    ) -> None:
+        await runtime.reconcile_config(configuration)
 
     @store.autorun(lambda state: state.wyoming)
     def _update_menu(state: WyomingState) -> None:
