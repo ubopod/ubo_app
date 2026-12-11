@@ -10,7 +10,6 @@ import math
 import re
 import socket
 import uuid
-from io import BytesIO
 from typing import TYPE_CHECKING, TypedDict
 
 import docker
@@ -119,6 +118,7 @@ from ubo_app.store.services.notifications import (
 from ubo_app.store.services.speech_synthesis import ReadableInformation
 from ubo_app.utils import secrets
 from ubo_app.utils.apt import is_package_installed
+from ubo_app.utils.archive import safe_extract_archive
 from ubo_app.utils.async_ import create_task
 from ubo_app.utils.input import ubo_input
 from ubo_app.utils.monitor_unit import monitor_unit
@@ -524,7 +524,7 @@ If you omit the service name, "docker {.|D AA T} io" will automatically be used 
 default.""",
                             ),
                             pattern=r'^(?P<Service>[^|]*)\|(?P<Username>[^|]*)\|(?P<Password>[^|]*)$|'
-                            r'(?P<Username_>^[^|]*)|(?P<Password_>[^|]*)$',
+                            r'^(?P<Username_>[^|]+)\|(?P<Password_>[^|]+)$',
                         ),
                         WebUIInputDescription(
                             fields=[
@@ -733,21 +733,9 @@ supported""",
                 directory_content = await await_completed_upload(content_upload_id)
             else:
                 directory_content = result.files.pop('content', None)
-            # uncompress content
+            # uncompress content safely (prevent Zip Slip / Tar Slip)
             if directory_content:
-                header = directory_content[:6]
-                directory_content_io = BytesIO(directory_content)
-
-                if header.startswith(b'PK'):
-                    import zipfile
-
-                    with zipfile.ZipFile(directory_content_io) as zip_file:
-                        zip_file.extractall(path=composition_path)
-                if header.startswith((b'\x1f\x8b', b'BZh', b'\xfd7zXZ')):
-                    import tarfile
-
-                    with tarfile.open(fileobj=directory_content_io) as tar_file:
-                        tar_file.extractall(path=composition_path)  # noqa: S202
+                safe_extract_archive(directory_content, composition_path)
 
             IMAGES[id] = ContainerEntry(
                 id=id,

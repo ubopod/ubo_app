@@ -523,17 +523,24 @@ def _monitor_events(  # noqa: C901, PLR0912, PLR0915
                         ),
                     )
             elif action == 'delete':
-                # For delete events, event.get('id') is often None
-                # Check if we have a docker_id tracked
-                # (meaning we're monitoring this image)
                 current_docker_id = get_docker_id()
                 if current_docker_id:
-                    store.dispatch(
-                        DockerImageSetStatusAction(
-                            image=image_id,
-                            status=DockerItemStatus.NOT_AVAILABLE,
-                        ),
-                    )
+                    event_id = event.get('id')
+                    is_this_image = event_id == current_docker_id
+                    if not is_this_image and not event_id:
+                        try:
+                            docker_client.images.get(path)
+                        except docker.errors.ImageNotFound:
+                            is_this_image = True
+                        except docker.errors.DockerException:
+                            is_this_image = False
+                    if is_this_image:
+                        store.dispatch(
+                            DockerImageSetStatusAction(
+                                image=image_id,
+                                status=DockerItemStatus.NOT_AVAILABLE,
+                            ),
+                        )
         elif event.get('Type') == 'container':
             # Container events use 'Action' key (like 'start', 'die', 'destroy')
             # but some older events might use 'status'

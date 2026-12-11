@@ -696,7 +696,6 @@ def _menu_actions(
     from ubo_app.store.main import store
     from ubo_app.store.services.docker import (
         DockerImageRunAction,
-        DockerImageStopAction,
     )
     from ubo_app.store.services.notifications import (
         Importance,
@@ -740,7 +739,6 @@ def _menu_actions(
         def _regenerate() -> None:
             new_token = regenerate_openclaw_token()
             store.dispatch(
-                DockerImageStopAction(image='openclaw'),
                 DockerImageRunAction(image='openclaw'),
                 NotificationsAddAction(
                     notification=Notification(
