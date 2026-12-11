@@ -112,7 +112,7 @@ def test_docker_safe_extract_blocks_tar_slip_and_zip_slip(tmp_path: Path) -> Non
 
     target = tmp_path / 'comp'
     target.mkdir()
-    with pytest.raises((tarfile.FilterError, ValueError)):
+    with pytest.raises(ValueError, match='unsafe archive path'):
         safe_extract_archive(tar_buf.getvalue(), target)
     assert not (tmp_path / 'escaped.txt').exists()
 
@@ -131,6 +131,65 @@ def test_docker_safe_extract_blocks_tar_slip_and_zip_slip(tmp_path: Path) -> Non
         zf.writestr('config/app.conf', b'ok=1')
     safe_extract_archive(ok_buf.getvalue(), target)
     assert (target / 'config' / 'app.conf').read_bytes() == b'ok=1'
+
+
+def _tar_gz(*members: tuple[tarfile.TarInfo, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as tf:
+        for info, payload in members:
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+    return buf.getvalue()
+
+
+def _without_tar_filters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make tarfile look like Debian 12's Python 3.11.2, which has no filters.
+
+    The pods and the Pi CI runner use it: no ``data_filter`` and no ``filter``
+    argument on ``extractall``, which raises ``TypeError`` if given one.
+    """
+    monkeypatch.delattr(tarfile, 'data_filter', raising=False)
+    original = tarfile.TarFile.extractall
+
+    def extractall(self: tarfile.TarFile, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        if 'filter' in kwargs:
+            msg = "extractall() got an unexpected keyword argument 'filter'"
+            raise TypeError(msg)
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile.TarFile, 'extractall', extractall)
+
+
+@pytest.mark.parametrize('has_tar_filters', [True, False])
+def test_docker_safe_extract_tar_on_python_with_and_without_filters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    has_tar_filters: bool,  # noqa: FBT001
+) -> None:
+    """Tar archives extract, and unsafe entries are refused, on every Python."""
+    if not has_tar_filters:
+        _without_tar_filters(monkeypatch)
+    target = tmp_path / 'comp'
+    target.mkdir()
+
+    safe_extract_archive(
+        _tar_gz((tarfile.TarInfo('config/app.conf'), b'ok=1')),
+        target,
+    )
+    assert (target / 'config' / 'app.conf').read_bytes() == b'ok=1'
+
+    with pytest.raises(ValueError, match='unsafe archive path'):
+        safe_extract_archive(
+            _tar_gz((tarfile.TarInfo('/abs.txt'), b'pwned')),
+            target,
+        )
+
+    link = tarfile.TarInfo('escape')
+    link.type = tarfile.SYMTYPE
+    link.linkname = '/etc'
+    with pytest.raises(ValueError, match='link'):
+        safe_extract_archive(_tar_gz((link, b'')), target)
+    assert not (target / 'escape').exists()
 
 
 def test_mcp_resolve_server_dir_rejects_empty_dot_and_nested(
