@@ -49,6 +49,14 @@ class AudioOutput(StrEnum):
             AudioOutput.HDMI_2: 'HDMI 2',
         }[self]
 
+    def get_status_icon(self) -> str | None:
+        """Return the top status bar glyph, or ``None`` for unmarked outputs.
+
+        Only the lineout is marked: it shares a sink with the speakers, so
+        nothing else shows that playback has left them.
+        """
+        return '\U000f186c' if self is AudioOutput.LINEOUT else None
+
 
 class NotificationSoundLevel(StrEnum):
     """Which chimes may play; the device's "do not disturb" setting."""

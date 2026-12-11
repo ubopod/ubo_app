@@ -192,6 +192,10 @@ def init_service() -> Subscriptions:
         'audio:notification_sound_level',
         lambda s: s.audio.notification_sound_level,
     )
+    unregister_selected_output = register_status_bar_dependency(
+        'audio:selected_output',
+        lambda s: s.audio.selected_output,
+    )
 
     # Register home view data provider for decoupled view computation
     unregister_volume_data = register_home_view_data_provider(
@@ -315,5 +319,6 @@ def init_service() -> Subscriptions:
         unregister_volume,
         unregister_recording,
         unregister_sound_level,
+        unregister_selected_output,
         unregister_volume_data,
     ]

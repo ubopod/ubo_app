@@ -33,7 +33,7 @@ from ubo_app.store.core.view_computation import (
     compute_view_from_root_state,
     get_notification_view_data,
 )
-from ubo_app.store.services.audio import NotificationSoundLevel
+from ubo_app.store.services.audio import AudioOutput, NotificationSoundLevel
 from ubo_app.store.services.chat import (
     ChatMessage,
     ChatMessageKind,
@@ -298,6 +298,52 @@ def test_compute_status_bar_shows_sound_level_in_header(
 
     assert [icon.symbol for icon in status.header_icons] == symbols
     assert status.icons == ()
+
+
+@pytest.mark.parametrize(
+    ('output', 'symbols'),
+    [
+        (AudioOutput.UBO_SPEAKERS, []),
+        (AudioOutput.LINEOUT, ['\U000f186c']),
+        (AudioOutput.HDMI_1, []),
+    ],
+)
+def test_compute_status_bar_shows_lineout_in_header(
+    output: AudioOutput,
+    symbols: list[str],
+) -> None:
+    """Routing to the lineout jack is marked in the top bar."""
+    status = compute_status_bar_data(
+        _root(
+            MainState(),
+            audio=SimpleNamespace(
+                is_recording=False,
+                notification_sound_level=NotificationSoundLevel.ALL,
+                selected_output=output,
+            ),
+        ),
+    )
+
+    assert [icon.symbol for icon in status.header_icons] == symbols
+
+
+def test_compute_status_bar_shows_lineout_beside_sound_level() -> None:
+    """Both header icons can show at once."""
+    status = compute_status_bar_data(
+        _root(
+            MainState(),
+            audio=SimpleNamespace(
+                is_recording=False,
+                notification_sound_level=NotificationSoundLevel.SILENT,
+                selected_output=AudioOutput.LINEOUT,
+            ),
+        ),
+    )
+
+    assert [icon.symbol for icon in status.header_icons] == [
+        '\U000f009b',
+        '\U000f186c',
+    ]
 
 
 def test_compute_status_bar_ignores_malformed_icon_source() -> None:

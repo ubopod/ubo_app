@@ -402,15 +402,19 @@ def compute_status_bar_data(state: RootState) -> StatusBarData:
     # Shown in the top bar, not among the footer icons, so a quieted device
     # does not look broken.
     header_icons: tuple[StatusIconData, ...] = ()
-    notification_sound_level = getattr(
-        getattr(state, 'audio', None),
-        'notification_sound_level',
-        None,
-    )
-    if notification_sound_level is not None:
-        sound_level_icon = notification_sound_level.get_status_icon()
-        if sound_level_icon is not None:
-            header_icons = (StatusIconData(symbol=sound_level_icon, color='white'),)
+    audio = getattr(state, 'audio', None)
+    for audio_setting in (
+        getattr(audio, 'notification_sound_level', None),
+        getattr(audio, 'selected_output', None),
+    ):
+        if audio_setting is None:
+            continue
+        header_icon = audio_setting.get_status_icon()
+        if header_icon is not None:
+            header_icons = (
+                *header_icons,
+                StatusIconData(symbol=header_icon, color='white'),
+            )
 
     return StatusBarData(
         title=_hostname_title(),
