@@ -24,6 +24,7 @@ names embed the SoC's platform addresses and the resolved profile
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING
 
 from ubo_app.logger import logger
@@ -55,15 +56,26 @@ _SINK_PORTS = {
 # how long a genuine plug or unplug takes to register.
 _JACK_SETTLE_SECONDS = 0.3
 
+# Waits between attempts when routing could not be applied yet — at boot the
+# app usually starts before the user's PipeWire session. ~2 minutes in all.
+_APPLY_RETRY_DELAYS = (1, 2, 4, 8, 15, 30, 30, 30)
 
-def apply_output(output: AudioOutput) -> None:
+# Serialises applying, so a retry of an old selection can never land after a
+# newer one.
+_apply_lock = threading.Lock()
+
+
+def apply_output(output: AudioOutput) -> bool:
     """Make ``output`` the active playback destination.
 
     Called on every selection *and* on startup, so the persisted choice is
     re-asserted over whatever port PipeWire restored on its own.
+
+    Returns whether routing is settled; ``False`` means PipeWire or the sink
+    was not there yet and it is worth trying again.
     """
     if not IS_RPI:
-        return
+        return True
 
     import pulsectl
 
@@ -81,14 +93,13 @@ def apply_output(output: AudioOutput) -> None:
         # No reachable PulseAudio/pipewire-pulse server for this session — the
         # user's PipeWire hasn't come up yet, or this is a context that has no
         # audio session at all (the on-device test runner, a bare SSH login).
-        # Routing is re-asserted on every selection and at every startup, so the
-        # next run applies it; failing here would report a service error on a
+        # The caller retries; failing here would report a service error on a
         # path that runs unconditionally at boot.
         logger.warning(
             'Audio - No PulseAudio server; leaving routing alone',
             extra={'output': output.value, 'card_name': card_name},
         )
-        return
+        return False
 
     with pulse_client as pulse:
         sink = next(
@@ -101,13 +112,13 @@ def apply_output(output: AudioOutput) -> None:
         )
         if sink is None:
             # Expected when an HDMI output is selected with no display
-            # attached. PipeWire keeps the previous default, and re-selecting
-            # once the display is back will find the sink.
+            # attached, or at boot before WirePlumber has created the sink.
+            # PipeWire keeps the previous default meanwhile.
             logger.warning(
                 'Audio - No sink for the selected output; leaving routing alone',
                 extra={'output': output.value, 'card_name': card_name},
             )
-            return
+            return False
 
         # Port before default: switching the port powers up the right analog
         # path, and doing it first means the sink is already routed correctly
@@ -122,6 +133,38 @@ def apply_output(output: AudioOutput) -> None:
         'Audio - Output applied',
         extra={'output': output.value, 'sink': sink.name, 'port': port},
     )
+    return True
+
+
+def apply_output_with_retry(output: AudioOutput) -> Callable[[], None]:
+    """Apply ``output`` now, and keep retrying in the background until it takes.
+
+    Returns a callable that cancels any pending retry; call it before applying a
+    newer selection.
+    """
+    cancelled = threading.Event()
+
+    def attempt() -> bool:
+        with _apply_lock:
+            return cancelled.is_set() or apply_output(output)
+
+    def retry() -> None:
+        for delay in _APPLY_RETRY_DELAYS:
+            if cancelled.wait(delay) or attempt():
+                return
+        logger.error(
+            'Audio - Gave up applying output selection',
+            extra={'output': output.value},
+        )
+
+    if not attempt():
+        threading.Thread(
+            target=retry,
+            name='audio-output-retry',
+            daemon=True,
+        ).start()
+
+    return cancelled.set
 
 
 def watch_lineout_jack(on_change: Callable[[bool], None]) -> Callable[[], None]:

@@ -6,10 +6,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import time
 import wave
 from asyncio import get_event_loop
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
+from threading import Event, Lock
 from typing import TYPE_CHECKING, Any
 
 import alsaaudio
@@ -45,6 +46,18 @@ if TYPE_CHECKING:
 INPUT_FRAME_RATE = 48_000
 INPUT_CHANNELS = 2
 INPUT_PERIOD_SIZE = int(INPUT_FRAME_RATE / 1000) * 50  # 50ms
+# ALSA buffer depth in periods: 1 s. A capture overrun discards the whole buffer,
+# so this is how long the reader may fall behind before audio is lost. The
+# pyalsaaudio default of 4 (200 ms) overran under ordinary load.
+INPUT_PERIODS = 20
+# Cap buffered capture chunks (~3.2 s at 50 ms periods) so a stalled consumer
+# cannot grow the queue without bound.
+CAPTURE_QUEUE_MAX_CHUNKS = 64
+# How long a sequence whose first chunk to arrive isn't chunk 0 waits for the
+# earlier ones. Each chunk is handled on its own thread, so they can overtake each
+# other. On a Pi 4, chunk 0 was up to 161 ms behind when sent last on purpose, and
+# a 100 ms wait still skipped it.
+SEQUENCE_START_GRACE_SECONDS = 0.3
 
 
 def _linear_to_logarithmic(volume_linear: float) -> int:
@@ -124,7 +137,7 @@ class AudioManager:
         self.has_speakers = False
         self.has_microphones = False
 
-        self.playback_mute = True
+        self.playback_mute = False
         self.playback_volume = 0.1
         self.capture_volume = 0.1
 
@@ -147,8 +160,10 @@ class AudioManager:
             self.has_microphones = True
 
         self._is_closed = False
+        self._is_finding_card = False
         self._input_pcm: Any = None
         self._read_executor: ThreadPoolExecutor | None = None
+        self._capture_stop = Event()
 
         self.initialized = asyncio.Event()
 
@@ -189,6 +204,7 @@ class AudioManager:
         # for the executor first lets the in-flight read return normally (~one 50ms
         # period — the stream is still open) so the worker exits cleanly.
         if self._read_executor is not None:
+            self._capture_stop.set()
             self._read_executor.shutdown(wait=True)
             self._read_executor = None
         if self._input_pcm is not None:
@@ -198,48 +214,56 @@ class AudioManager:
 
     async def find_card_index(self) -> None:
         """Find the card index of the audio device."""
-        self.card_index = None
-        if not self.has_speakers and not self.has_microphones:
+        if self._is_closed or self._is_finding_card:
             return
-        async for attempt in AsyncRetrying(
-            stop=stop_after_attempt(3),
-            wait=wait_fixed(1),
-            retry=retry_if_exception(lambda e: isinstance(e, StopIteration)),
-        ):
-            with attempt:
-                # Get the card index of the audio device
-                cards = alsaaudio.cards()
-                logger.debug(
-                    'Audio - Available ALSA cards',
-                    extra={'cards': cards},
-                )
-                self.card_index = cards.index(
-                    next(card for card in cards if 'wm8960' in card),
-                )
-            if attempt.retry_state.outcome and isinstance(
-                attempt.retry_state.outcome.exception(),
-                StopIteration,
+        self._is_finding_card = True
+        try:
+            self.card_index = None
+            if not self.has_speakers and not self.has_microphones:
+                return
+            async for attempt in AsyncRetrying(
+                stop=stop_after_attempt(3),
+                wait=wait_fixed(1),
+                retry=retry_if_exception(lambda e: isinstance(e, StopIteration)),
             ):
-                report_service_error(exception=attempt.retry_state.outcome.exception())
-                await send_command('audio', 'failure_report', has_output=True)
+                with attempt:
+                    # Get the card index of the audio device
+                    cards = alsaaudio.cards()
+                    logger.debug(
+                        'Audio - Available ALSA cards',
+                        extra={'cards': cards},
+                    )
+                    self.card_index = cards.index(
+                        next(card for card in cards if 'wm8960' in card),
+                    )
+                if attempt.retry_state.outcome and isinstance(
+                    attempt.retry_state.outcome.exception(),
+                    StopIteration,
+                ):
+                    report_service_error(
+                        exception=attempt.retry_state.outcome.exception(),
+                    )
+                    await send_command('audio', 'failure_report', has_output=True)
+                else:
+                    break
             else:
-                break
-        else:
-            logger.error(
-                'Audio - Failed to find the card index after multiple trials',
+                logger.error(
+                    'Audio - Failed to find the card index after multiple trials',
+                )
+                return
+            logger.debug(
+                'Audio - Selected card index',
+                extra={
+                    'card_index': self.card_index,
+                    'card_name': alsaaudio.cards()[self.card_index],
+                },
             )
-            return
-        logger.debug(
-            'Audio - Selected card index',
-            extra={
-                'card_index': self.card_index,
-                'card_name': alsaaudio.cards()[self.card_index],
-            },
-        )
-        # In case they were set before the card was initialized
-        self.set_playback_mute(mute=self.playback_mute)
-        self.set_playback_volume(self.playback_volume)
-        self.set_capture_volume(self.capture_volume)
+            # In case they were set before the card was initialized
+            self.set_playback_mute(mute=self.playback_mute)
+            self.set_playback_volume(self.playback_volume)
+            self.set_capture_volume(self.capture_volume)
+        finally:
+            self._is_finding_card = False
 
     async def play_file(self, filename: str) -> None:
         """Play a waveform audio file.
@@ -379,21 +403,17 @@ class AudioManager:
                 'sample_data_length': len(sample.data) if sample else 0,
             },
         )
+        start_deadline = time.monotonic() + SEQUENCE_START_GRACE_SECONDS
         with self.audio_buffers_lock:
-            if not (already_playing := id in self.audio_buffers):
-                self.audio_buffers[id] = {}
-                # Start the head at the FIRST received index, not 0.
-                # If AudioStopPlaybackAction cleared the buffer mid-stream
-                # (e.g. on "okay enough"), the next chunk for the same id
-                # arrives at a high index — Pipecat's UboOutputTransport
-                # ratchets ``_audio_assistance_index`` across utterances.
-                # Anchoring the head to ``index`` avoids the loop hanging on
-                # ``await asyncio.sleep(0.05)`` forever waiting for an index 0
-                # sample that will never arrive.
+            already_playing = id in self.audio_heads
+            if sample is None and not already_playing and index == 0:
+                return
+            buffer = self.audio_buffers.setdefault(id, {})
+            buffer[index] = sample
+            if not already_playing and sample is not None:
+                # Provisional: moved to the lowest received index before
+                # playback starts, see below.
                 self.audio_heads[id] = index
-
-        buffer = self.audio_buffers[id]
-        buffer[index] = sample
 
         if already_playing or sample is None:
             return
@@ -448,6 +468,27 @@ class AudioManager:
             async def play(sample: AudioSample) -> None:
                 stream.write(sample.data)
 
+        # Start from the LOWEST received index, after giving chunk 0 a moment
+        # to arrive: the first chunk to arrive isn't always the first one, and
+        # starting from it would skip the ones it overtook.
+        # Don't insist on index 0 though. If AudioStopPlaybackAction cleared
+        # the buffer mid-stream (e.g. on "okay enough"), the next chunk for the
+        # same id arrives at a high index, and waiting for an index 0 sample
+        # that will never arrive would hang the loop below.
+        # Polls because chunks are added from other threads, each with its own
+        # event loop, and ``asyncio.Event`` isn't thread-safe.
+        while time.monotonic() < start_deadline:
+            with self.audio_buffers_lock:
+                if 0 in buffer or self.audio_buffers.get(id) is not buffer:
+                    break
+            await asyncio.sleep(0.01)
+        with self.audio_buffers_lock:
+            # Playback may have been stopped (or restarted with the same id)
+            # meanwhile; don't bring the old sequence back or touch the new one.
+            owns_sequence = self.audio_buffers.get(id) is buffer
+            if owns_sequence:
+                self.audio_heads[id] = min(buffer)
+
         # Fallback grace period when a producer doesn't send the
         # ``sample=None`` end-of-stream sentinel. Every well-behaved
         # producer (``010-speech-synthesis``, the live pipecat pipeline
@@ -463,8 +504,15 @@ class AudioManager:
         )
         empty_polls = 0
         fallback_fired = False
-        while id in self.audio_heads:
-            head_sample = buffer.get(self.audio_heads.get(id, -1), not_provided)
+        while owns_sequence:
+            with self.audio_buffers_lock:
+                if (
+                    self.audio_buffers.get(id) is not buffer
+                    or id not in self.audio_heads
+                ):
+                    break
+                head_index = self.audio_heads[id]
+                head_sample = buffer.get(head_index, not_provided)
             if head_sample is None:
                 # None signals end-of-stream — the producer's sentinel.
                 break
@@ -480,10 +528,14 @@ class AudioManager:
                 await asyncio.sleep(_poll_interval_seconds)
                 continue
             empty_polls = 0
-            head_index = self.audio_heads[id]
             await play(head_sample)
-            buffer.pop(head_index, None)
-            if id in self.audio_heads:
+            with self.audio_buffers_lock:
+                if (
+                    self.audio_buffers.get(id) is not buffer
+                    or id not in self.audio_heads
+                ):
+                    break
+                buffer.pop(head_index, None)
                 self.audio_heads[id] += 1
 
         if fallback_fired:
@@ -499,12 +551,17 @@ class AudioManager:
             extra={'sequence_id': id},
         )
         with self.audio_buffers_lock:
-            self.audio_buffers.pop(id, None)
-            self.audio_heads.pop(id, None)
-            # Propagate the original sequence's ``source`` so consumers
-            # (e.g. the chat reducer's "TTS playback finished" branch)
-            # match the same discriminator they used for the queue action.
-            store.dispatch(AudioPlaybackDoneAction(id=id, source=source))
+            replaced = (
+                id in self.audio_buffers and self.audio_buffers.get(id) is not buffer
+            )
+            if self.audio_buffers.get(id) is buffer:
+                self.audio_buffers.pop(id, None)
+                self.audio_heads.pop(id, None)
+            if not replaced:
+                # Propagate the original sequence's ``source`` so consumers
+                # (e.g. the chat reducer's "TTS playback finished" branch)
+                # match the same discriminator they used for the queue action.
+                store.dispatch(AudioPlaybackDoneAction(id=id, source=source))
 
         if self.pa:
             import pyaudio
@@ -584,6 +641,7 @@ class AudioManager:
                         rate=INPUT_FRAME_RATE,
                         format=alsaaudio.PCM_FORMAT_S16_LE,
                         periodsize=INPUT_PERIOD_SIZE,
+                        periods=INPUT_PERIODS,
                         cardindex=self.card_index,
                     )
                 if attempt.retry_state.outcome and isinstance(
@@ -622,70 +680,148 @@ class AudioManager:
                 raise RuntimeError(msg)
 
             self._input_pcm = input_audio
-
-            async def read_audio_chunk() -> tuple[int, bytes, int]:
-                result = await get_event_loop().run_in_executor(
-                    read_executor,
-                    input_audio.read,
-                )
-                return (*result, INPUT_CHANNELS)
+            return self._alsa_capture_reader(input_audio, read_executor)
 
         return read_audio_chunk
+
+    def _alsa_capture_reader(
+        self,
+        input_audio: alsaaudio.PCM,
+        read_executor: ThreadPoolExecutor,
+    ) -> Callable[[], Coroutine[Any, Any, tuple[int, bytes, int]]]:
+        """Read the capture PCM continuously on the executor's one thread.
+
+        Each read is re-issued as soon as the previous one returns, so the ALSA
+        buffer only has to cover this thread's GIL waits, not the processing and
+        event-loop scheduling of every chunk. Results, and the error that ends
+        the loop, are handed to the event loop in order.
+        """
+        self._capture_stop.clear()
+        loop = asyncio.get_running_loop()
+        # Typed as BaseException, not alsaaudio.ALSAAudioError: depending on the
+        # stub pyright resolves (CI has no local one), ALSAAudioError may not be
+        # typed as an exception class, and narrowing on it then fails.
+        chunks: asyncio.Queue[tuple[int, bytes] | BaseException | None] = (
+            asyncio.Queue(maxsize=CAPTURE_QUEUE_MAX_CHUNKS)
+        )
+
+        def _enqueue(item: tuple[int, bytes] | BaseException | None) -> None:
+            if chunks.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    chunks.get_nowait()
+            chunks.put_nowait(item)
+
+        def _post(item: tuple[int, bytes] | BaseException | None) -> None:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(_enqueue, item)
+
+        read_executor.submit(self._run_alsa_capture_loop, input_audio, _post)
+
+        async def read_audio_chunk() -> tuple[int, bytes, int]:
+            result = await chunks.get()
+            if result is None:
+                return 0, b'', INPUT_CHANNELS
+            if isinstance(result, BaseException):
+                raise result
+            return (*result, INPUT_CHANNELS)
+
+        return read_audio_chunk
+
+    def _run_alsa_capture_loop(
+        self,
+        input_audio: alsaaudio.PCM,
+        post: Callable[[tuple[int, bytes] | BaseException | None], None],
+    ) -> None:
+        """Continuously read ALSA capture chunks and post them to the event loop."""
+        last_read_time = time.monotonic()
+        try:
+            while not self._capture_stop.is_set():
+                try:
+                    length, data = input_audio.read()
+                except Exception as exception:  # noqa: BLE001
+                    post(exception)
+                    return
+                now = time.monotonic()
+                if length < 0:
+                    # pyalsaaudio reports an overrun as -EPIPE and re-prepares
+                    # the stream, discarding everything ALSA had buffered: the
+                    # audio since the last read is gone and the stream splices.
+                    logger.warning(
+                        'Audio - Capture overrun, buffered audio was discarded',
+                        extra={
+                            'error_code': length,
+                            'since_last_read_ms': round(
+                                (now - last_read_time) * 1000,
+                            ),
+                        },
+                    )
+                    continue
+                if length > 0:
+                    last_read_time = now
+                post((length, data))
+        finally:
+            # Wake ``stream_mic`` if ``_capture_stop`` ended the loop.
+            post(None)
 
     async def stream_mic(self) -> None:
         """Stream audio from the microphone to the store."""
         read_audio_chunk = await self._initialize_input_reader()
         event_loop = get_event_loop()
 
-        while not self._is_closed:
-            try:
-                length, data, channels = await read_audio_chunk()
-            except alsaaudio.ALSAAudioError:
-                if self._is_closed:
-                    break
-                logger.exception('Audio - Error reading audio capture')
-                read_audio_chunk = await self._initialize_input_reader()
-                continue
-            else:
-                if length > 0:
-                    data_speech_recognition = np.frombuffer(data, dtype=np.int16)
-                    data_speech_recognition = data_speech_recognition.reshape(
-                        -1,
-                        channels,
-                    )
-                    data_speech_recognition = data_speech_recognition.T
-                    data_speech_recognition = (
-                        data_speech_recognition.astype(np.float32) / 32768.0
-                    )
-
-                    data_speech_recognition = (
-                        data_speech_recognition.squeeze()
-                        if channels == 1
-                        else np.mean(data_speech_recognition, axis=0)
-                    )
-
-                    if INPUT_FRAME_RATE != SPEECH_RECOGNITION_FRAME_RATE:
-                        data_speech_recognition = soxr.resample(
-                            data_speech_recognition,
-                            in_rate=INPUT_FRAME_RATE,
-                            out_rate=SPEECH_RECOGNITION_FRAME_RATE,
+        try:
+            while not self._is_closed:
+                try:
+                    length, data, channels = await read_audio_chunk()
+                except alsaaudio.ALSAAudioError:
+                    if self._is_closed:
+                        break
+                    logger.exception('Audio - Error reading audio capture')
+                    read_audio_chunk = await self._initialize_input_reader()
+                    continue
+                else:
+                    if length > 0:
+                        data_speech_recognition = np.frombuffer(data, dtype=np.int16)
+                        data_speech_recognition = data_speech_recognition.reshape(
+                            -1,
+                            channels,
+                        )
+                        data_speech_recognition = data_speech_recognition.T
+                        data_speech_recognition = (
+                            data_speech_recognition.astype(np.float32) / 32768.0
                         )
 
-                    data_speech_recognition = (
-                        (data_speech_recognition * 32768.0).astype(np.int16).tobytes()
-                    )
-                    store.dispatch(
-                        AudioReportSampleAction(
-                            timestamp=event_loop.time(),
-                            sample_speech_recognition=data_speech_recognition,
-                            sample=AudioSample(
-                                data=data,
-                                channels=channels,
-                                rate=INPUT_FRAME_RATE,
-                                width=2,
+                        data_speech_recognition = (
+                            data_speech_recognition.squeeze()
+                            if channels == 1
+                            else np.mean(data_speech_recognition, axis=0)
+                        )
+
+                        if INPUT_FRAME_RATE != SPEECH_RECOGNITION_FRAME_RATE:
+                            data_speech_recognition = soxr.resample(
+                                data_speech_recognition,
+                                in_rate=INPUT_FRAME_RATE,
+                                out_rate=SPEECH_RECOGNITION_FRAME_RATE,
+                            )
+
+                        data_speech_recognition = (
+                            (data_speech_recognition * 32768.0)
+                            .astype(np.int16)
+                            .tobytes()
+                        )
+                        store.dispatch(
+                            AudioReportSampleAction(
+                                timestamp=event_loop.time(),
+                                sample_speech_recognition=data_speech_recognition,
+                                sample=AudioSample(
+                                    data=data,
+                                    channels=channels,
+                                    rate=INPUT_FRAME_RATE,
+                                    width=2,
+                                ),
                             ),
-                        ),
-                    )
+                        )
+        finally:
+            self._capture_stop.set()
 
     def set_playback_mute(self, *, mute: bool = False) -> None:
         """Set the playback mute of the audio output.
@@ -711,18 +847,20 @@ class AudioManager:
                 return
 
             try:
+                mute_flag = 1 if mute else 0
                 mixer = alsaaudio.Mixer(
                     control='Right Output Mixer PCM',
                     cardindex=self.card_index,
                 )
-                mixer.setmute(0)
+                mixer.setmute(mute_flag)
                 mixer = alsaaudio.Mixer(
                     control='Left Output Mixer PCM',
                     cardindex=self.card_index,
                 )
-                mixer.setmute(0)
+                mixer.setmute(mute_flag)
             except alsaaudio.ALSAAudioError:
-                create_task(self.find_card_index())
+                if not self._is_finding_card and not self._is_closed:
+                    create_task(self.find_card_index())
 
     def set_playback_volume(self, volume: float = 0.8) -> None:
         """Set the playback volume of the audio output.
@@ -768,7 +906,8 @@ class AudioManager:
                     alsaaudio.PCM_PLAYBACK,
                 )
             except alsaaudio.ALSAAudioError:
-                create_task(self.find_card_index())
+                if not self._is_finding_card and not self._is_closed:
+                    create_task(self.find_card_index())
 
     def set_capture_volume(self, volume: float = 0.8) -> None:
         """Set the capture volume of the audio output.
@@ -786,7 +925,11 @@ class AudioManager:
         try:
             # Assume pulseaudio is installed
             mixer = alsaaudio.Mixer(control='Capture')
-            mixer.setrec(round(volume * 100))
+            mixer.setvolume(
+                round(volume * 100),
+                alsaaudio.MIXER_CHANNEL_ALL,
+                alsaaudio.PCM_CAPTURE,
+            )
         except alsaaudio.ALSAAudioError:
             # Seems like pulseaudio is not installed, so we directly use device mixers
             if self.card_index is None or not self.has_microphones:
@@ -800,4 +943,5 @@ class AudioManager:
                     alsaaudio.PCM_CAPTURE,
                 )
             except alsaaudio.ALSAAudioError:
-                create_task(self.find_card_index())
+                if not self._is_finding_card and not self._is_closed:
+                    create_task(self.find_card_index())

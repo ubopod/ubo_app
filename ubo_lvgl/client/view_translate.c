@@ -624,7 +624,7 @@ void ubo_view_render_status_bar(const uint8_t *value, size_t value_len) {
                 pn[i].color = color_map(p->color);
             }
             s.progress_notifications = pn;
-            s.progress_count = (int)n;
+            s.progress_count = pn ? (int)n : 0;
         }
         s.clock = sb.clock ? sb.clock : "";
         s.has_temperature = sb.temperature != NULL;
@@ -640,7 +640,18 @@ void ubo_view_render_status_bar(const uint8_t *value, size_t value_len) {
                 ic[i].color = color_map(sb.icons->items[i].color);
             }
             s.icons = ic;
-            s.icon_count = (int)n;
+            s.icon_count = ic ? (int)n : 0;
+        }
+        if (sb.header_icons) {
+            size_t n = sb.header_icons->items_count;
+            ubo_status_icon *ic = arena_take(&a, malloc((n ? n : 1) * sizeof(*ic)));
+            for (size_t i = 0; ic && i < n; i++) {
+                char *sym = strip_markup(&a, sb.header_icons->items[i].symbol);
+                ic[i].symbol = sym ? sym : "";
+                ic[i].color = color_map(sb.header_icons->items[i].color);
+            }
+            s.header_icons = ic;
+            s.header_icon_count = ic ? (int)n : 0;
         }
         ubo_lvgl_set_status_bar(&s);
     } else {

@@ -90,12 +90,14 @@ async def stop_composition(event: DockerImageStopCompositionEvent) -> None:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    await stop_process.wait()
+    stdout, stderr = await stop_process.communicate()
     store.dispatch(
         await log_async_process(
             stop_process,
             title='Docker Composition Error',
             message='Failed to stop composition.',
+            stdout=stdout,
+            stderr=stderr,
         ),
     )
     await check_composition(id=id)
@@ -166,16 +168,19 @@ async def run_composition(
         'compose',
         'up',
         '-d',
+        '--remove-orphans',
         cwd=COMPOSITIONS_PATH / id,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    await run_process.wait()
+    stdout, stderr = await run_process.communicate()
     store.dispatch(
         await log_async_process(
             run_process,
             title='Docker Composition Error',
             message='Failed to run composition.',
+            stdout=stdout,
+            stderr=stderr,
         ),
     )
     await check_composition(id=id)
@@ -221,12 +226,14 @@ async def remove_composition(event: DockerImageRemoveCompositionEvent) -> None:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            await down_process.wait()
+            stdout, stderr = await down_process.communicate()
             store.dispatch(
                 await log_async_process(
                     down_process,
                     title='Docker Composition Error',
                     message='Failed to tear down composition.',
+                    stdout=stdout,
+                    stderr=stderr,
                 ),
             )
         except OSError:
@@ -704,12 +711,14 @@ async def _release_composition(id: str) -> None:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    await check_process.wait()
+    stdout, stderr = await check_process.communicate()
     store.dispatch(
         await log_async_process(
             check_process,
             title='Docker Composition Error',
             message='Failed to release resources.',
+            stdout=stdout,
+            stderr=stderr,
         ),
     )
     await check_composition(id=id)

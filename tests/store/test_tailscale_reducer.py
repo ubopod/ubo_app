@@ -1,7 +1,8 @@
 """Tests for the Tailscale reducer.
 
-Covers the install/download flags and the status → ``is_active`` derivation
-(``is_active`` is true only when ``BackendState`` is ``Running``).
+Covers the install/download flags, the status → ``is_active`` derivation
+(``is_active`` is true only when ``BackendState`` is ``Running``), and the
+"Successful Login" notification (whose RGB ring blink is the login feedback).
 
 NOTE: The Tailscale service reducer lives in a non-package service directory,
 so we add that directory to ``sys.path`` before importing it, then clean up all
@@ -14,8 +15,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from redux import InitAction, InitializationActionError
+from redux import CompleteReducerResult, InitAction, InitializationActionError
 
+from ubo_app.colors import SUCCESS_COLOR
+from ubo_app.store.services.notifications import NotificationsAddAction
 from ubo_app.store.services.tailscale import (
     TailscaleDoneDownloadingAction,
     TailscaleSetPendingAction,
@@ -118,3 +121,55 @@ def test_unhandled_action_returns_state_unchanged() -> None:
     """An action matching no case leaves the state untouched."""
     state = _init_state()
     assert reducer(state, InitAction()) is state
+
+
+def _status(state: TailscaleState, backend_state: str | None):  # noqa: ANN202
+    return reducer(
+        state,
+        TailscaleSetStatusAction(is_installed=True, backend_state=backend_state),
+    )
+
+
+def test_login_needs_login_to_running_notifies_success() -> None:
+    """``NeedsLogin`` → ``Running`` is a sign-in: a green success notification."""
+    state = _status(_init_state(), 'NeedsLogin')
+    assert isinstance(state, TailscaleState)
+
+    result = _status(state, 'Running')
+
+    assert isinstance(result, CompleteReducerResult)
+    assert result.state.backend_state == 'Running'
+    assert result.state.is_active is True
+    assert result.actions is not None
+    assert len(result.actions) == 1
+    action = result.actions[0]
+    assert isinstance(action, NotificationsAddAction)
+    assert action.notification.content == 'Successful Login'
+    assert action.notification.color == SUCCESS_COLOR
+
+
+@pytest.mark.parametrize('previous', [None, 'Stopped', 'Starting', 'Running'])
+def test_running_without_prior_needs_login_does_not_notify(
+    previous: str | None,
+) -> None:
+    """Boot, reconnect (``Stopped`` → ``Running``) and polls are not logins."""
+    state = _init_state()
+    if previous is not None:
+        state = _status(state, previous)
+        assert isinstance(state, TailscaleState)
+
+    result = _status(state, 'Running')
+
+    assert isinstance(result, TailscaleState)
+    assert result.is_active is True
+
+
+def test_pending_between_needs_login_and_running_does_not_notify() -> None:
+    """A pending reset (install/uninstall) forgets the ``NeedsLogin`` state."""
+    state = _status(_init_state(), 'NeedsLogin')
+    assert isinstance(state, TailscaleState)
+    state = reducer(state, TailscaleSetPendingAction())
+
+    result = _status(state, 'Running')
+
+    assert isinstance(result, TailscaleState)

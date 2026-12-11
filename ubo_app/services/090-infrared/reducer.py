@@ -46,7 +46,7 @@ KEY_TO_INFRARED_CODES: dict[KeyActionType, dict[Key, tuple[str, str]]] = {
         Key.L1: ('necx', '0xbf10'),
         Key.L2: ('necx', '0xbf11'),
         Key.L3: ('necx', '0xbf12'),
-        Key.UP: ('nex', '0xbf05'),
+        Key.UP: ('necx', '0xbf05'),
         Key.DOWN: ('necx', '0xbf0d'),
         Key.BACK: ('necx', '0x1a'),
         Key.HOME: ('necx', '0x1c'),

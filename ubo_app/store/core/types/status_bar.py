@@ -41,3 +41,7 @@ class StatusBarData(Immutable):
     temperature: float | None = None
     light_level: float | None = None
     icons: tuple[StatusIconData, ...] = ()
+
+    # Header icons, drawn in the top bar. Declared last so the proto field
+    # numbers of the fields above stay put.
+    header_icons: tuple[StatusIconData, ...] = ()

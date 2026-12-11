@@ -1,10 +1,14 @@
 # ruff: noqa: D100, D101, D102
 from __future__ import annotations
 
+from dataclasses import field
+from enum import StrEnum
 from typing import TypeAlias
 
 from immutable import Immutable
 from redux import BaseAction, BaseEvent
+
+from ubo_app.utils.persistent_store import read_from_persistent_store
 
 RgbColorElement: TypeAlias = float | int
 RgbColor: TypeAlias = (
@@ -140,9 +144,82 @@ class RgbRingSequenceAction(RgbRingCommandAction):
         return ' | '.join(command.as_command() for command in self.sequence)
 
 
+class RgbRingBrightnessMode(StrEnum):
+    """How the ring's brightness is decided."""
+
+    DEFAULT = 'default'
+    AUTO = 'auto'
+    MANUAL = 'manual'
+
+    def get_label(self) -> str:
+        """Return the user-facing label for this mode."""
+        return {
+            RgbRingBrightnessMode.DEFAULT: 'Default',
+            RgbRingBrightnessMode.AUTO: 'Auto',
+            RgbRingBrightnessMode.MANUAL: 'Manual',
+        }[self]
+
+
+class RgbRingSetBrightnessModeAction(RgbRingAction):
+    mode: RgbRingBrightnessMode
+
+
+class RgbRingChangeManualBrightnessAction(RgbRingAction):
+    """Step the manual brightness; adjusting it implies the Manual mode."""
+
+    amount: float
+
+
+class RgbRingSetIsLitAction(RgbRingAction):
+    """Report whether any pixel is lit, as streamed by the LED daemon.
+
+    ``None`` while the stream is down: the ring's state is unknown then.
+    """
+
+    is_lit: bool | None
+
+
+class RgbRingSetAmbientLuxAction(RgbRingAction):
+    """Report a lux reading taken while the ring was dark, so it can be trusted."""
+
+    lux: float | None
+
+
 class RgbRingCommandEvent(RgbRingEvent):
     command: list[str]
 
 
+MIN_MANUAL_BRIGHTNESS = 0.1
+MAX_BRIGHTNESS = 1.0
+
+
+def _parse_brightness_mode(value: str) -> RgbRingBrightnessMode:
+    try:
+        return RgbRingBrightnessMode(value)
+    except ValueError:
+        return RgbRingBrightnessMode.DEFAULT
+
+
 class RgbRingState(Immutable):
     is_busy: bool
+    brightness_mode: RgbRingBrightnessMode = field(
+        default_factory=lambda: read_from_persistent_store(
+            'rgb_ring:brightness_mode',
+            default=RgbRingBrightnessMode.DEFAULT,
+            mapper=_parse_brightness_mode,
+        ),
+    )
+    # The ring sits next to the light sensor and lights it up, so Auto mode
+    # only uses readings taken while the ring was dark. Not persisted: the room
+    # may have changed since the last boot.
+    ambient_lux: float | None = None
+    # Whether any pixel is lit, as the LED daemon reports it; `None` until it
+    # does. A reading is only trusted after the ring has been dark for a while.
+    is_lit: bool | None = None
+    manual_brightness: float = field(
+        default_factory=lambda: read_from_persistent_store(
+            'rgb_ring:manual_brightness',
+            default=MAX_BRIGHTNESS,
+            output_type=float,
+        ),
+    )

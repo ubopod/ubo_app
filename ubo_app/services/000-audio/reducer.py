@@ -37,6 +37,7 @@ from ubo_app.store.services.audio import (
     AudioSelectOutputAction,
     AudioSetLineoutAutoSwitchAction,
     AudioSetMuteStatusAction,
+    AudioSetNotificationSoundLevelAction,
     AudioSetVolumeAction,
     AudioStartRecordingAction,
     AudioState,
@@ -45,8 +46,9 @@ from ubo_app.store.services.audio import (
     AudioStopRecordingAction,
     AudioToggleMuteStatusAction,
     AudioToggleRecordingAction,
+    NotificationSoundLevel,
 )
-from ubo_app.store.services.notifications import Chime
+from ubo_app.store.services.notifications import Chime, Importance
 from ubo_app.store.status_icons.types import StatusIconsRegisterAction
 
 if TYPE_CHECKING:
@@ -100,6 +102,18 @@ def _recall_volume(
         (item.volume for item in output_volumes if item.output == output),
         default,
     )
+
+
+def _is_chime_allowed(
+    level: NotificationSoundLevel,
+    importance: Importance | None,
+) -> bool:
+    """Whether a chime of ``importance`` may play at ``level``."""
+    if importance is None or level == NotificationSoundLevel.ALL:
+        return True
+    if level == NotificationSoundLevel.IMPORTANT:
+        return importance in (Importance.CRITICAL, Importance.HIGH)
+    return False
 
 
 def reducer(
@@ -170,6 +184,22 @@ def reducer(
             # current level (on startup, or a repeated edge) must not undo a
             # manual selection the user made since the jack last moved.
             if action.is_inserted == state.is_lineout_jack_inserted:
+                # Except a lineout selection with the socket empty: the boot
+                # report repeats the default level, so a persisted lineout
+                # would otherwise strand playback on the unpowered amp.
+                if (
+                    state.is_lineout_auto_switch_enabled
+                    and not action.is_inserted
+                    and state.selected_output == AudioOutput.LINEOUT
+                ):
+                    return CompleteReducerResult(
+                        state=state,
+                        actions=[
+                            AudioSelectOutputAction(
+                                output=AudioOutput.UBO_SPEAKERS,
+                            ),
+                        ],
+                    )
                 return state
             new_state = state(is_lineout_jack_inserted=action.is_inserted)
             if not new_state.is_lineout_auto_switch_enabled:
@@ -245,7 +275,15 @@ def reducer(
                 ],
             )
 
+        case AudioSetNotificationSoundLevelAction():
+            return state(notification_sound_level=action.level)
+
         case AudioPlayChimeAction():
+            if not _is_chime_allowed(
+                state.notification_sound_level,
+                action.importance,
+            ):
+                return state
             return CompleteReducerResult(
                 state=state,
                 events=[

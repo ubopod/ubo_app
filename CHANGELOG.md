@@ -6,6 +6,102 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- feat(rgb-ring): Settings → Hardware → LED Ring sets the ring's brightness:
+  Default (full brightness, as before), Auto or Manual. Auto follows the on-board
+  light sensor on a log scale, down to the dimmest step the ring can show
+  (1/255) in a dark room so a sleeper isn't disturbed, and caps the ring at 30%
+  from midnight to 07:00. The ring sits next to the sensor, so Auto only trusts
+  a reading taken after the ring has been dark for 2 s, and keeps the last one
+  while the ring is lit; otherwise a lit ring would raise the reading and
+  brighten itself in a loop. The LED daemon streams the ring's lit/dark changes
+  to the core over a new `led watch` command, so this is event-driven, with no
+  polling. With no working sensor the time alone decides. Adjust brightness
+  opens a page where Up/Down step the level by 10% with a live preview on the
+  ring, and switches to Manual. Levels are perceived brightness: a gamma 2.2
+  curve maps them to the LEDs' linear duty cycle, so 10% is dim instead of
+  looking like a third. The mode and level persist. The LED daemon rounds
+  instead of truncating, keeps a lit channel at 1 or above so dim colors don't
+  vanish, and applies a lone brightness change without stopping the running
+  animation. The new `RgbRingChangeManualBrightnessAction`,
+  `RgbRingSetAmbientLuxAction`, `RgbRingSetBrightnessModeAction` and
+  `RgbRingSetIsLitAction` renumber the Action oneof after them, so clients must
+  be rebuilt with this release
+- fix(gui): the generic `status` page no longer draws a multi-line text over
+  its icon. The icon and text are centered as a group, and a text too long for
+  the screen steps its font down until it fits
+- feat(audio): Settings → Hardware → Audio → Notification sounds sets which
+  chimes play: All (the default), Important only (high and critical
+  notifications) or Silent. The startup, volume, power-off/reboot and wake-word
+  chimes always play; the ring still blinks and the screen reader still reads.
+  At any level but All, a bell icon in the top status bar shows it: bell-sleep
+  for Important only, bell-off for Silent. The Home Assistant `chime` command is
+  muted at Silent. `StatusBarData` gains `header_icons`, drawn in the top bar by
+  every client; the new `AudioSetNotificationSoundLevelAction` renumbers the
+  Action oneof after it, so clients must be rebuilt with this release
+- feat(speech-recognition): the on-device voice commands move from Settings →
+  Accessibility → Voice Shortcuts to Settings → Assistant → Local Commands, just
+  below Wake Up, so every voice feature is under Assistant. Saved commands and
+  their bindings are unchanged
+- fix(assistant): the OpenAI LLM provider uses the Responses API instead of Chat
+  Completions, in conversations and one-shot requests. Newer models such as
+  `gpt-6-luna` reject function tools with reasoning on Chat Completions, so every
+  conversation with them failed. Reasoning models pipecat lists get their lowest
+  reasoning effort; other models run at OpenAI's default
+- chore(assistant): upgrade pipecat-ai from 1.4.0 to 1.17.0 (with mcp 2, aiohttp
+  3.14 and anthropic 1.x; openai stays below 3). Fixes memory growth in the
+  service switchers over long sessions and halves import time. Behaviour changes:
+  Google Vertex now uses `gemini-3.8-flash` in the `global` location, OpenAI STT
+  uses `gpt-transcribe` and AssemblyAI uses `assemblyai-stt-3-7-realtime-agent`
+  (pipecat's new defaults). Claude models other than Sonnet 5.5 still run at
+  Anthropic's default effort, and ElevenLabs TTS still holds frames until each
+  turn's audio has played
+- feat(assistant): add a custom model name to a cloud LLM provider's model list
+  (OpenAI, Grok, Cerebras, Anthropic, Qwen, DeepSeek, OpenRouter, Mistral, Venice)
+  from Manage → provider → Model → Add Custom Model. The name is typed in the web
+  UI and tested with one short completion before it is saved; if the test fails,
+  the provider's error is shown with Try Again, Use Anyway and Cancel. The test
+  sends one harmless tool, as live conversations always send tools, so a model
+  that rejects them fails the test instead of the first conversation
+- feat(assistant): `AssistantSetSelectedModelAction` gains an optional
+  `custom_models` field that replaces the provider's custom list, and
+  `AssistantState` gains `custom_llm_models`. `AssistantRunPipelineAction` and
+  `AssistantRunPipelineEvent` gain `include_test_tool`, which gives a one-shot
+  LLM request the test tool. All are appended, so no existing gRPC field or oneof
+  tag changes
+- feat(speech-recognition)!: remove Vosk as a wake-word and stop-phrase engine — it
+  was inaccurate and decoded the microphone continuously. Vosk still handles voice
+  shortcuts and speech-to-text, and now only decodes while a shortcut can be
+  matched. Saved Vosk triggers are dropped on upgrade, with a one-time
+  notification; OpenWakeWord, microWakeWord and Infrared triggers are kept
+- feat(speech-recognition): new installs start with microWakeWord's "Hey Jarvis"
+  (Short Chat) and "Okay Nabu" (Home Assistant), using models bundled in
+  `pymicro-wakeword` (Apache-2.0). Conversation and Silence have no
+  default wake word. Home Assistant mode starts off, so "Okay Nabu" isn't listened
+  for until the mode is enabled. Turning the Wyoming satellite on or off
+  does the same to the mode, which also has its own switch under Wake Up → Phrases. Upgrades don't switch on new wake words
+- feat(speech-recognition)!: remove the Shortcut wake mode and its 10-second command
+  window, because Short Chat already checks for voice shortcuts before using the
+  LLM. On upgrade, Shortcut wake words are dropped, and Infrared keys and voice
+  commands are unlinked from it (commands that did nothing else are removed), with
+  a one-time notification. The ESP32 "Intents" wake option is gone too
+- feat(speech-recognition)!: remove the built-in "Turn on Assistant" and "Turn off
+  Assistant" voice commands, including from saved commands unless their actions
+  were changed. Turning the assistant off also turned off Short Chat, so it
+  couldn't be turned back on by voice. Both actions can still be used for Infrared
+  keys and custom commands
+- feat(speech-recognition)!: `SpeechRecognitionStatus.INTENTS_WAITING` is gone from
+  the gRPC API, which renumbers `ASSISTANT_WAITING` (3 → 2). `WakeMode.INTENTS` and
+  `SpeechRecognitionReportIntentTimeoutAction` do nothing now, but stay so existing
+  clients' numbers don't change
+- feat(speech-recognition)!: `WakeWordEngineName.VOSK` is gone from the gRPC API,
+  which renumbers `OPENWAKEWORD` (2 → 1) and `MICROWAKEWORD` (3 → 2); external
+  clients that use this enum must update their bindings together with the core
+- feat(speech-recognition)!: remove the environment variables for the old Vosk
+  phrases: `UBO_INTENTS_WAKE_WORD`, `UBO_ASSISTANT_QUICK_CHAT_WAKE_PHRASE`,
+  `UBO_ASSISTANT_CONVERSATION_WAKE_WORD`, `UBO_ASSISTANT_STOP_TALKING_PHRASE` and
+  `UBO_HOME_ASSISTANT_WAKE_PHRASE`
+- fix(speech-recognition): editing a microWakeWord trigger opens its own form
+  instead of OpenWakeWord's
 - fix(speech-recognition): validate a downloaded microWakeWord model in a staging
   directory under its final filenames — validating the `.part` files made
   `from_config` look for a `.tflite` that wasn't there yet, failing every model

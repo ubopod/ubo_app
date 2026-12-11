@@ -13,7 +13,8 @@ from pipecat.frames.frames import ErrorFrame, Frame, URLImageRawFrame
 from pipecat.services.google.image import GoogleImageGenService
 from pipecat.services.image_service import ImageGenService
 from pipecat.services.openai.image import OpenAIImageGenService, OpenAIImageSize
-from pipecat.services.settings import ImageGenSettings, assert_given
+from pipecat.services.settings import ImageGenSettings
+from pipecat.utils.types import assert_given
 from ubo_bindings.client import UboRPCClient
 
 from ubo_assistant.switch import UboSwitchService
@@ -65,11 +66,11 @@ class UboOpenAIImageGenService(OpenAIImageGenService):
             yield ErrorFrame('Image generation failed')
             return
 
-        image = Image.open(io.BytesIO(image_bytes))
+        image = Image.open(io.BytesIO(image_bytes)).convert('RGB')
         yield URLImageRawFrame(
             image=image.tobytes(),
             size=image.size,
-            format=image.format,
+            format=image.mode,
             url=datum.url or '',
         )
 
@@ -144,6 +145,12 @@ class UboImageGeneratorService(UboSwitchService[ImageGenService], ImageGenServic
             selector=selector,
             settings=ImageGenSettings(model=None),
         )
+
+    async def cleanup(self) -> None:
+        """Close the shared aiohttp session on teardown."""
+        if not self.aiohttp_session.closed:
+            await self.aiohttp_session.close()
+        await super().cleanup()
 
     async def run_image_gen(self, prompt: str) -> AsyncGenerator[Frame | None, None]:  # pyright: ignore[reportIncompatibleMethodOverride]
         """Ignore this as child classes will handle audio processing."""

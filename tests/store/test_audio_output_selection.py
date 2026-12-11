@@ -317,3 +317,41 @@ def test_disabling_auto_switch_does_not_re_route() -> None:
     assert state.is_lineout_auto_switch_enabled is False
     assert state.selected_output == ns.audio.AudioOutput.LINEOUT
     assert _follow_up(result) == []
+
+
+def test_a_stale_lineout_with_no_jack_returns_to_the_speakers() -> None:
+    """Booting on a persisted lineout with the socket empty re-routes.
+
+    The startup report repeats the default level (not inserted), so it is not
+    a transition; without this the selection stays on the unpowered lineout
+    and the speakers are silent until the jack is next touched.
+    """
+    ns = _load()
+
+    result = ns.reducer(
+        _state(
+            ns,
+            is_lineout_auto_switch_enabled=True,
+            selected_output=ns.audio.AudioOutput.LINEOUT,
+        ),
+        ns.audio.AudioReportLineoutJackAction(is_inserted=False),
+    )
+
+    assert _requested_output(result) == ns.audio.AudioOutput.UBO_SPEAKERS
+
+
+def test_a_stale_lineout_is_kept_when_auto_switch_is_off() -> None:
+    """With auto-switch off, a lineout pick with no jack is the user's call."""
+    ns = _load()
+
+    result = ns.reducer(
+        _state(
+            ns,
+            is_lineout_auto_switch_enabled=False,
+            selected_output=ns.audio.AudioOutput.LINEOUT,
+        ),
+        ns.audio.AudioReportLineoutJackAction(is_inserted=False),
+    )
+
+    assert _resulting_state(result).selected_output == ns.audio.AudioOutput.LINEOUT
+    assert _follow_up(result) == []

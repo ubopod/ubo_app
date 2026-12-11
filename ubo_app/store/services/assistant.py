@@ -90,6 +90,57 @@ DEFAULT_MODELS = {
 }
 
 
+# Models we no longer offer, and what to use instead. Picking a model for any
+# provider saves all of them, so an old default can be saved on devices whose user
+# never picked it, and changing the default isn't enough.
+REPLACED_MODELS = {
+    # Retired on the Claude API on 2026-11-30.
+    (AssistantLLMName.ANTHROPIC, 'claude-sonnet-4-5'): DEFAULT_LLM_ANTHROPIC_MODEL,
+    (AssistantLLMName.ANTHROPIC, 'claude-haiku-4-5'): 'claude-haiku-5-5',
+    (
+        AssistantLLMName.OPENROUTER,
+        'anthropic/claude-sonnet-4-5',
+    ): 'anthropic/claude-sonnet-5.5',
+    (
+        AssistantLLMName.OPENROUTER,
+        'anthropic/claude-haiku-4-5',
+    ): 'anthropic/claude-haiku-5.5',
+    # Returns 404 model_not_found on Model Studio's international endpoint.
+    (AssistantLLMName.QWEN, 'qwen-turbo'): 'qwen3.8-flash',
+}
+
+
+class CustomLLMModel(Immutable):
+    """A model name the user typed in for one LLM provider."""
+
+    llm_name: AssistantLLMName
+    model: str
+
+
+def _load_custom_llm_models(value: str) -> tuple[CustomLLMModel, ...]:
+    """Load the user's custom LLM model names from persistent storage."""
+    try:
+        entries = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return ()
+    if not isinstance(entries, list):
+        return ()
+    models: list[CustomLLMModel] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_llm_name = entry.get('llm_name')
+        raw_model = entry.get('model')
+        if not isinstance(raw_llm_name, str) or not isinstance(raw_model, str):
+            continue
+        try:
+            llm_name = AssistantLLMName(raw_llm_name)
+        except ValueError:
+            continue
+        models.append(CustomLLMModel(llm_name=llm_name, model=raw_model))
+    return tuple(models)
+
+
 def _load_selected_models(value: str) -> dict[AssistantLLMName, str]:
     """Load selected LLM models from persistent storage."""
     try:
@@ -104,7 +155,10 @@ def _load_selected_models(value: str) -> dict[AssistantLLMName, str]:
             llm_name = AssistantLLMName(key)
         except ValueError:
             continue
-        selected_models[llm_name] = str(model)
+        selected_models[llm_name] = REPLACED_MODELS.get(
+            (llm_name, str(model)),
+            str(model),
+        )
     return selected_models
 
 
@@ -141,6 +195,7 @@ def _load_system_prompts(value: str) -> tuple[SystemPrompt, ...]:
     if not isinstance(entries, list):
         return ()
     prompts: list[SystemPrompt] = []
+    seen_ids: set[str] = {DEFAULT_SYSTEM_PROMPT_ID}
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -150,9 +205,11 @@ def _load_system_prompts(value: str) -> tuple[SystemPrompt, ...]:
         if (
             isinstance(id_, str)
             and id_
+            and id_ not in seen_ids
             and isinstance(label, str)
             and isinstance(content, str)
         ):
+            seen_ids.add(id_)
             prompts.append(
                 SystemPrompt(
                     id=id_,
@@ -437,7 +494,7 @@ class WakePhraseTriggerSource(AssistantTriggerSource):
     """Listening was triggered by a recognised wake phrase."""
 
     phrase: str
-    detector: str = 'vosk'
+    detector: str = ''
     mode: WakeMode | None = None
     """Which wake slot matched, so policies can key on mode not literal text."""
 
@@ -506,8 +563,8 @@ class StopTalkingPhraseStopReason(AssistantStopReason):
 
     Distinct from :class:`EndOfTurnPhraseStopReason` (which is detected inside
     the Pipecat pipeline by the configured end-of-turn phrases) — this reason
-    fires when the Vosk-side always-on stop phrase ("okay enough" by default)
-    is heard and the user wants to fully exit the interaction.
+    fires when a wake engine hears the user's always-on stop word and the user
+    wants to fully exit the interaction.
 
     Carries the exact phrase that matched and the engine that detected it, so
     consumers can branch on source.
@@ -740,10 +797,16 @@ class AssistantSetSelectedImageGeneratorAction(AssistantAction):
 
 
 class AssistantSetSelectedModelAction(AssistantAction):
-    """Action to set the selected model."""
+    """Action to set the selected model.
+
+    When ``custom_models`` is set, it also replaces the provider's list of custom
+    model names, so adding or deleting one and selecting happen in one step.
+    """
 
     model: str
     llm_name: AssistantLLMName | None = None
+    # Appended last so the gRPC field numbers before it don't change.
+    custom_models: tuple[str, ...] | None = None
 
 
 class AssistantSetSelectedVoiceAction(AssistantAction):
@@ -1215,6 +1278,12 @@ class AssistantRunPipelineAction(AssistantAction):
     enable_tools: bool = False
     play_locally: bool = True
     """Whether audio this pipeline produces is played on the device speaker."""
+    include_test_tool: bool = False
+    """Give the LLM one harmless tool, so a model that can't take tools fails.
+
+    Used to test a model before it is saved. Appended last to keep the existing
+    proto field numbers.
+    """
 
 
 class AssistantCancelRequestAction(AssistantAction):
@@ -1436,6 +1505,7 @@ class AssistantRunPipelineEvent(AssistantEvent):
     # session's audio belongs on the speaker — a frame only identifies its
     # session, not the request that asked for it.
     play_locally: bool = True
+    include_test_tool: bool = False
 
 
 class AssistantCancelRequestEvent(AssistantEvent):
@@ -1684,7 +1754,7 @@ class AssistantState(Immutable):
     # composed prompt. Its text isn't mirrored here — the core can't import the
     # subprocess package — so only the flag crosses the boundary.
     is_default_system_prompt_enabled: bool = field(
-        default=read_from_persistent_store(
+        default_factory=lambda: read_from_persistent_store(
             'assistant:is_default_system_prompt_enabled',
             default=True,
         ),
@@ -1697,5 +1767,14 @@ class AssistantState(Immutable):
     active_system_prompt: str = field(
         default_factory=lambda: compose_active_system_prompt(
             persisted_system_prompts(),
+        ),
+    )
+    # Model names the user typed in, offered next to each provider's curated
+    # models. Last field, so the gRPC field numbers before it don't change.
+    custom_llm_models: tuple[CustomLLMModel, ...] = field(
+        default_factory=lambda: read_from_persistent_store(
+            'assistant:custom_llm_models',
+            default=(),
+            mapper=_load_custom_llm_models,
         ),
     )

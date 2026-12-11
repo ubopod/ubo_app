@@ -32,7 +32,7 @@ from ubo_app.store.services.vscode import (
     VSCodeState,
 )
 from ubo_app.utils.async_ import create_task
-from ubo_app.utils.log_process import log_async_process
+from ubo_app.utils.process import run_subprocess
 
 # Dynamic menu ID for dumb UI architecture
 VSCODE_MENU_ID = 'vscode:main'
@@ -141,7 +141,6 @@ def start_login() -> None:
 
 
 def download_code() -> None:
-    CODE_BINARY_PATH.unlink(missing_ok=True)
     store.dispatch(VSCodeStartDownloadingAction())
 
     async def act() -> None:
@@ -150,51 +149,41 @@ def download_code() -> None:
             # `_monitor_status` poll doesn't exec a half-written/open binary
             # and hit `OSError(26, 'Text file busy')` (ETXTBSY).
             async with download_lock:
-                process = await asyncio.create_subprocess_exec(
+                CODE_BINARY_PATH.unlink(missing_ok=True)
+                await run_subprocess(
                     '/usr/bin/env',
                     'curl',
-                    '-Lk',
+                    '-fsSL',
+                    '--max-time',
+                    '120',
                     CODE_BINARY_URL,
                     '--output',
                     CODE_DOWNLOAD_PATH,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
+                    timeout=130,
+                    check=True,
                 )
-                await process.wait()
-                store.dispatch(
-                    await log_async_process(process, message='Downloading VSCode'),
-                )
-
-                process = await asyncio.create_subprocess_exec(
+                await run_subprocess(
                     '/usr/bin/env',
                     'tar',
                     'zxf',
                     CODE_DOWNLOAD_PATH,
                     '-C',
                     CODE_BINARY_PATH.parent,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
+                    timeout=60,
+                    check=True,
                 )
-                await process.wait()
-                store.dispatch(
-                    await log_async_process(process, message='Unpacking VSCode'),
-                )
-
-                process = await asyncio.create_subprocess_exec(
+                await run_subprocess(
                     CODE_BINARY_PATH,
                     'version',
                     'use',
                     'stable',
                     '--install-dir',
                     CODE_BINARY_PATH,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
+                    timeout=60,
+                    check=True,
                 )
-                await process.wait()
-                store.dispatch(
-                    await log_async_process(process, message='Installing VSCode'),
-                )
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, TimeoutError, OSError):
+            logger.exception('Failed to download/install VSCode CLI')
             store.dispatch(
                 NotificationsAddAction(
                     notification=Notification(

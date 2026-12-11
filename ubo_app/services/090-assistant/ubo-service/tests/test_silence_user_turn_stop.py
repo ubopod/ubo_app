@@ -12,7 +12,6 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from pipecat.frames.frames import InterruptionFrame
-from pipecat.turns.types import ProcessFrameResult
 from ubo_bindings.ubo.v1 import AssistantTriggerPolicy, AssistantTurnCompletionMode
 
 import ubo_assistant.silence_user_turn_stop as module
@@ -147,8 +146,8 @@ class PolicyAwareUserTurnStopTests(unittest.IsolatedAsyncioTestCase):
     async def test_silence_trigger_dispatches_stop(self) -> None:
         """Silence policy: trigger fires parent and dispatches the stop action."""
         strategy, client, _ = _build(silence_timeout_seconds=2.0)
-        with patch.object(_PARENT, 'trigger_user_turn_stopped', new=AsyncMock()):
-            await strategy.trigger_user_turn_stopped()
+        with patch.object(_PARENT, 'report_user_turn_stopped', new=AsyncMock()):
+            await strategy.report_user_turn_stopped()
         self.assertEqual(client.dispatch.call_count, 1)  # noqa: PT009
         action = client.dispatch.call_args.kwargs['action']
         reason = action.assistant_stop_listening_action.reason
@@ -182,8 +181,8 @@ class PolicyAwareUserTurnStopTests(unittest.IsolatedAsyncioTestCase):
         _start_session(client, manual=True)
 
         parent = AsyncMock()
-        with patch.object(_PARENT, 'trigger_user_turn_stopped', new=parent):
-            await strategy.trigger_user_turn_stopped()
+        with patch.object(_PARENT, 'report_user_turn_stopped', new=parent):
+            await strategy.report_user_turn_stopped()
 
         self.assertEqual(parent.await_count, 0)  # noqa: PT009
         self.assertEqual(client.dispatch.call_count, 0)  # noqa: PT009
@@ -196,7 +195,7 @@ class PolicyAwareUserTurnStopTests(unittest.IsolatedAsyncioTestCase):
         strategy._text = 'what time is it in tokyo'  # noqa: SLF001
 
         parent = AsyncMock()
-        with patch.object(_PARENT, 'trigger_user_turn_stopped', new=parent), \
+        with patch.object(_PARENT, 'report_user_turn_stopped', new=parent), \
                 patch.object(module, 'MANUAL_RELEASE_QUIET_WINDOW_SECONDS', 0.01), \
                 patch.object(module, 'MANUAL_RELEASE_MAX_WAIT_SECONDS', 0.1):
             _end_session(client)
@@ -214,7 +213,7 @@ class PolicyAwareUserTurnStopTests(unittest.IsolatedAsyncioTestCase):
         strategy._text = ''  # noqa: SLF001
 
         parent = AsyncMock()
-        with patch.object(_PARENT, 'trigger_user_turn_stopped', new=parent), \
+        with patch.object(_PARENT, 'report_user_turn_stopped', new=parent), \
                 patch.object(module, 'MANUAL_RELEASE_QUIET_WINDOW_SECONDS', 0.01), \
                 patch.object(module, 'MANUAL_RELEASE_MAX_WAIT_SECONDS', 0.1):
             _end_session(client)
@@ -230,7 +229,7 @@ class PolicyAwareUserTurnStopTests(unittest.IsolatedAsyncioTestCase):
         strategy._text = 'hello'  # noqa: SLF001
 
         parent = AsyncMock()
-        with patch.object(_PARENT, 'trigger_user_turn_stopped', new=parent), \
+        with patch.object(_PARENT, 'report_user_turn_stopped', new=parent), \
                 patch.object(module, 'MANUAL_RELEASE_QUIET_WINDOW_SECONDS', 0.01), \
                 patch.object(module, 'MANUAL_RELEASE_MAX_WAIT_SECONDS', 0.1):
             _end_session(client)
@@ -247,8 +246,8 @@ class PolicyAwareUserTurnStopTests(unittest.IsolatedAsyncioTestCase):
         strategy._text = 'something'  # noqa: SLF001
 
         parent = AsyncMock()
-        parent_process = AsyncMock(return_value=ProcessFrameResult.CONTINUE)
-        with patch.object(_PARENT, 'trigger_user_turn_stopped', new=parent), \
+        parent_process = AsyncMock(return_value=None)
+        with patch.object(_PARENT, 'report_user_turn_stopped', new=parent), \
                 patch.object(_PARENT, 'process_frame', new=parent_process), \
                 patch.object(module, 'MANUAL_RELEASE_QUIET_WINDOW_SECONDS', 1.0), \
                 patch.object(module, 'MANUAL_RELEASE_MAX_WAIT_SECONDS', 2.0):
@@ -267,7 +266,7 @@ class PolicyAwareUserTurnStopTests(unittest.IsolatedAsyncioTestCase):
             end_of_turn_phrases=("i'm done",),
         )
         parent = AsyncMock()
-        with patch.object(_PARENT, 'trigger_user_turn_stopped', new=parent):
+        with patch.object(_PARENT, 'report_user_turn_stopped', new=parent):
             await strategy.trigger_phrase_end_of_turn()
         self.assertEqual(parent.await_count, 1)  # noqa: PT009
         self.assertEqual(client.dispatch.call_count, 0)  # noqa: PT009

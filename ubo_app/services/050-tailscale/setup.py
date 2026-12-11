@@ -7,6 +7,7 @@ from commands import (
     check_status,
     connect,
     disconnect,
+    ensure_operator,
     install_tailscale,
     sign_out,
     uninstall_tailscale,
@@ -48,6 +49,9 @@ async def _perform_signin() -> None:
 
     global _signin_process  # noqa: PLW0603
     try:
+        # Sign-out deleted the operator along with the profile. If this fails,
+        # `tailscale up` below still runs and reports the failure itself.
+        await ensure_operator()
         _signin_process = await asyncio.create_subprocess_exec(
             '/usr/bin/env',
             'tailscale',

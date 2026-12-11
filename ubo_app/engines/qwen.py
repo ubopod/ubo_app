@@ -30,7 +30,7 @@ class QwenEngine(NeedsSetupMixin, AIProviderMixin, RemoteMixin):
     CURATED_MODELS = (
         'qwen-max',
         'qwen-plus',
-        'qwen-turbo',
+        'qwen3.8-flash',
         'qwen2.5-72b-instruct',
         'qwen2.5-32b-instruct',
         'qwen2.5-coder-32b-instruct',

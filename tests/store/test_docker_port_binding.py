@@ -167,3 +167,49 @@ def test_non_ports_volume_mapping_untouched() -> None:
     result = apply_compose_port_binding(compose, expose_to_lan=False)
     assert '- ./data:/app/data' in result
     assert '"127.0.0.1:9119:9119"' in result
+
+
+def test_comments_and_default_bind_vars_in_hermes_ports() -> None:
+    """Comments inside `ports:` and `${VAR:-127.0.0.1}` host binds work in both modes.
+
+    Mirrors the upstream `docker-compose.three-container.yml` layout where every
+    `ports:` section leads with explanatory `#` comments and the agent/dashboard
+    ports default to `${HERMES_*_BIND:-127.0.0.1}`.
+    """
+    upstream = (
+        'services:\n'
+        '  hermes-agent:\n'
+        '    ports:\n'
+        '      # Bind to loopback by default.\n'
+        '      - "${HERMES_AGENT_BIND:-127.0.0.1}:8642:8642"\n'
+        '  hermes-dashboard:\n'
+        '    ports:\n'
+        '      # Loopback-only by default.\n'
+        '      - "${HERMES_DASHBOARD_BIND:-127.0.0.1}:9119:9119"\n'
+        '  hermes-webui:\n'
+        '    ports:\n'
+        '      # Expose on localhost only.\n'
+        '      - "127.0.0.1:8787:8787"\n'
+    )
+
+    lan = apply_compose_port_binding(upstream, expose_to_lan=True)
+    assert '- "8642:8642"' in lan
+    assert '- "9119:9119"' in lan
+    assert '- "8787:8787"' in lan
+    assert '127.0.0.1' not in lan
+    assert '# Bind to loopback by default.' in lan
+
+    loopback = apply_compose_port_binding(upstream, expose_to_lan=False)
+    assert '- "127.0.0.1:8642:8642"' in loopback
+    assert '- "127.0.0.1:9119:9119"' in loopback
+    assert '- "127.0.0.1:8787:8787"' in loopback
+
+
+def test_lan_mode_preserves_explicit_non_loopback_host_ip_and_var() -> None:
+    """Deliberate non-loopback host bindings stay untouched in LAN mode."""
+    compose = (
+        'services:\n  s:\n    ports:\n'
+        '      - "${TAILSCALE_IP}:8642:8642"\n'
+        '      - "10.0.0.5:9119:9119"\n'
+    )
+    assert apply_compose_port_binding(compose, expose_to_lan=True) == compose

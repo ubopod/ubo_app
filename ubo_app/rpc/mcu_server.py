@@ -28,20 +28,26 @@ import contextlib
 import socket
 from typing import TYPE_CHECKING, cast
 
+import betterproto
 from ubo_app.constants import MCU_LISTEN_ADDRESS, MCU_LISTEN_PORT
 from ubo_app.logger import logger
+from ubo_app.rpc.mcu_audio import McuAudioSender
 from ubo_app.rpc.store_service import StoreService
 
 from ubo_bindings.store.v1 import (
     DispatchActionRequest,
     SubscribeEventRequest,
+    SubscribeEventResponse,
     SubscribeStoreRequest,
+)
+from ubo_bindings.ubo.v1 import (
+    AudioPlayAudioSequenceEvent,
+    AudioStopPlaybackEvent,
+    Event,
 )
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
-
-    import betterproto
 
 # Message-type discriminants. Keep byte-identical to the C header
 # ``ubo_lvgl/client/tcp_lite_frame.h`` — there is no shared source of truth.
@@ -60,6 +66,9 @@ MAX_FRAME_SIZE = 1 << 20
 # Poison a varint whose continuation bit is still set past this many shifted
 # bits — a malformed, non-terminating length header.
 _VARINT_MAX_SHIFT = 64
+
+# Protobuf's wire type for nested messages.
+_WIRE_TYPE_LENGTH_DELIMITED = 2
 
 _server_container: list[asyncio.Server | None] = [None]
 _server_lock = asyncio.Lock()
@@ -117,6 +126,38 @@ async def _read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes]:
     return message_type, payload
 
 
+# Precomputed protobuf wire tags for wrapping ``AudioPlayAudioSequenceEvent`` in
+# ``Event`` and ``SubscribeEventResponse`` without inspecting betterproto
+# metadata on every ~85 ms audio chunk.
+_AUDIO_EVENT_WRAPPER_TAGS: tuple[bytes, bytes] = (
+    _encode_varint(
+        Event._betterproto.meta_by_field_name[  # noqa: SLF001
+            'audio_play_audio_sequence_event'
+        ].number
+        << 3
+        | _WIRE_TYPE_LENGTH_DELIMITED,
+    ),
+    _encode_varint(
+        SubscribeEventResponse._betterproto.meta_by_field_name['event'].number  # noqa: SLF001
+        << 3
+        | _WIRE_TYPE_LENGTH_DELIMITED,
+    ),
+)
+
+
+def _encode_audio_response(event: AudioPlayAudioSequenceEvent) -> bytes:
+    """Encode ``SubscribeEventResponse(event=Event(...))`` for an audio event.
+
+    Produces the same bytes, without building an ``Event``: betterproto goes
+    through all of its ~180 fields each time. That takes ~11 ms on a Pi 4 instead
+    of ~0.7 ms, for every ~85 ms of audio sent to each client.
+    """
+    payload = bytes(event)
+    for tag in _AUDIO_EVENT_WRAPPER_TAGS:
+        payload = tag + _encode_varint(len(payload)) + payload
+    return payload
+
+
 async def _write_message(
     writer: asyncio.StreamWriter,
     message_type: int,
@@ -163,15 +204,56 @@ async def _serve_subscribe_event(
     """Stream events until the client disconnects."""
     request = SubscribeEventRequest().parse(payload)
     agen = cast(
-        'AsyncGenerator[betterproto.Message, None]',
+        'AsyncGenerator[SubscribeEventResponse, None]',
         StoreService().subscribe_event(request),
     )
+
+    async def send_audio(event: AudioPlayAudioSequenceEvent) -> None:
+        writer.write(
+            _encode_frame(SUBSCRIBE_EVENT_RESPONSE, _encode_audio_response(event)),
+        )
+        await writer.drain()
+
+    # Sequenced audio is sent by its own task, so other events, such as a stop,
+    # don't wait behind it. Each message is written in one go, so messages from
+    # the two can't mix.
+    audio_sender = McuAudioSender(send_audio)
+    audio_task = asyncio.create_task(audio_sender.run())
+    next_task: asyncio.Task[SubscribeEventResponse] | None = None
     try:
-        async for response in agen:
+        while True:
+            next_task = asyncio.create_task(agen.__anext__())
+            done, _ = await asyncio.wait(
+                {next_task, audio_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if audio_task in done:
+                # It only ends by failing. Raise its error to close the
+                # connection immediately even if the event stream is idle.
+                audio_task.result()
+            try:
+                response = next_task.result()
+            except StopAsyncIteration:
+                break
+            finally:
+                next_task = None
+            _, event = betterproto.which_one_of(response.event, 'event')
+            if isinstance(event, AudioPlayAudioSequenceEvent):
+                audio_sender.add(event)
+                continue
+            if isinstance(event, AudioStopPlaybackEvent):
+                audio_sender.clear()
             await _write_message(writer, SUBSCRIBE_EVENT_RESPONSE, response)
     finally:
+        if next_task is not None:
+            if not next_task.done():
+                next_task.cancel()
+            with contextlib.suppress(BaseException):
+                await next_task
+        audio_task.cancel()
         # Synchronous unsubscription on disconnect (see above).
         await agen.aclose()
+        await asyncio.gather(audio_task, return_exceptions=True)
 
 
 async def _handle_connection(

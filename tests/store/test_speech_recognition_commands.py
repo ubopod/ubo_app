@@ -106,9 +106,6 @@ def speech(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         ReportIntentDetectionAction=(
             reducer_module.SpeechRecognitionReportIntentDetectionAction
         ),
-        IntentTimeoutAction=(
-            reducer_module.SpeechRecognitionReportIntentTimeoutAction
-        ),
         RunCommandAction=reducer_module.SpeechRecognitionRunCommandAction,
         SetAssistantListeningAction=(
             reducer_module.SpeechRecognitionSetAssistantListeningAction
@@ -138,8 +135,8 @@ class TestDefaultCommands:
     """The migrated built-in commands."""
 
     def test_default_command_count(self, speech: SimpleNamespace) -> None:
-        """The full built-in set is seeded (23 originals + time/date/weather)."""
-        assert len(speech.commands.DEFAULT_COMMANDS) == 26
+        """The full built-in set is seeded (21 originals + time/date/weather)."""
+        assert len(speech.commands.DEFAULT_COMMANDS) == 24
 
     def test_button_three_selects_index_two(
         self,
@@ -303,8 +300,8 @@ class TestPersistenceSeeding:
         """A fresh install gets the full default set."""
         _patch_store(monkeypatch, tmp_path / 'missing.json')
         loaded, seeded = speech.commands.load_or_seed_commands()
-        assert len(loaded) == 26
-        assert len(seeded) == 26
+        assert len(loaded) == 24
+        assert len(seeded) == 24
 
     def test_stored_empty_list_gains_only_unseen_defaults(
         self,
@@ -329,6 +326,7 @@ class TestPersistenceSeeding:
             'default:speak-date',
             'default:speak-weather',
         ]
+        # Includes the two retired defaults, which were offered back then.
         assert len(seeded) == 26
 
     def test_seeded_defaults_are_not_resurrected(
@@ -388,6 +386,64 @@ class TestPersistenceSeeding:
         assert 'default:speak-weather' in ids
         # Pre-tracking defaults the user had already removed do not come back.
         assert 'default:lights-red' not in ids
+
+    def test_retired_commands_are_dropped_from_saved_commands(
+        self,
+        speech: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Retired defaults and Shortcut links go; anything the user changed stays."""
+        saved = {
+            'default:assistant-on': ['speech:assistant-on'],
+            # Same id as a retired default, but with the user's own action.
+            'default:assistant-off': ['rgb:off'],
+            # A custom command may still turn the assistant off.
+            'custom:off': ['speech:assistant-off'],
+            'custom:shortcut-only': ['speech:wake-intents'],
+            'custom:mixed': ['speech:wake-intents', 'rgb:red'],
+        }
+        path = tmp_path / 'state.json'
+        path.write_text(
+            json.dumps(
+                {
+                    'speech_recognition:commands': json.dumps(
+                        [
+                            {
+                                'id': command_id,
+                                'label': command_id,
+                                'phrases': [command_id],
+                                'action_keys': action_keys,
+                            }
+                            for command_id, action_keys in saved.items()
+                        ],
+                    ),
+                    'speech_recognition:seeded_default_ids': [
+                        command.id for command in speech.commands.DEFAULT_COMMANDS
+                    ],
+                },
+            ),
+        )
+        _patch_store(monkeypatch, path)
+
+        loaded, _seeded = speech.commands.load_or_seed_commands()
+
+        assert {command.id: command.action_keys for command in loaded} == {
+            'default:assistant-off': ['rgb:off'],
+            'custom:off': ['speech:assistant-off'],
+            'custom:mixed': ['rgb:red'],
+        }
+        assert speech.commands.had_shortcut_commands() is True
+
+    def test_fresh_install_had_no_shortcut_commands(
+        self,
+        speech: SimpleNamespace,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """A fresh install has nothing to be notified about."""
+        _patch_store(monkeypatch, tmp_path / 'missing.json')
+        assert speech.commands.had_shortcut_commands() is False
 
     def test_round_trip_parse(self, speech: SimpleNamespace) -> None:
         """A serialized command list round-trips through the parser."""
@@ -481,36 +537,6 @@ class TestReducerCrud:
 class TestIntentDetection:
     """Recognised commands emit a bound-action event (reducer stays pure)."""
 
-    def test_report_intent_emits_event_without_action(
-        self,
-        speech: SimpleNamespace,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        """Intent detection emits the bound-action event and dispatches nothing."""
-        state = _init_state(speech, monkeypatch, tmp_path)
-        waiting = replace(
-            state,
-            status=speech.SpeechRecognitionStatus.INTENTS_WAITING,
-        )
-        result = cast(
-            'CompleteReducerResult',
-            speech.reducer(
-                waiting,
-                speech.ReportIntentDetectionAction(
-                    intent=_tv_intent(speech),
-                    text='turn on tv',
-                ),
-            ),
-        )
-        assert result.state.status is speech.SpeechRecognitionStatus.IDLE
-        # No acknowledgment / dispatched action in the reducer itself.
-        assert not result.actions
-        events = list(result.events or [])
-        assert len(events) == 1
-        assert events[0].action_keys == ['infrared:send:nec:0x1', 'rgb:red']
-        assert events[0].phrase == 'turn on tv'
-
     def test_report_intent_while_idle_is_dropped(
         self,
         speech: SimpleNamespace,
@@ -565,6 +591,7 @@ class TestIntentDetection:
         events = list(result.events or [])
         assert len(events) == 1
         assert events[0].action_keys == ['infrared:send:nec:0x1', 'rgb:red']
+        assert events[0].phrase == 'turn on tv'
 
         actions = list(result.actions or [])
         assert len(actions) == 1
@@ -591,24 +618,6 @@ class TestAssistantListeningArming:
         assert result.status is speech.SpeechRecognitionStatus.ASSISTANT_WAITING
         assert result.assistant_session_audio_source == 'web-1'
 
-    def test_arm_does_not_preempt_the_command_window(
-        self,
-        speech: SimpleNamespace,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        """An armed INTENTS window outranks a quick-chat session."""
-        state = _init_state(speech, monkeypatch, tmp_path)
-        waiting = replace(
-            state,
-            status=speech.SpeechRecognitionStatus.INTENTS_WAITING,
-        )
-        result = speech.reducer(
-            waiting,
-            speech.SetAssistantListeningAction(active=True),
-        )
-        assert result.status is speech.SpeechRecognitionStatus.INTENTS_WAITING
-
     def test_disarm_returns_to_idle_and_clears_the_audio_source(
         self,
         speech: SimpleNamespace,
@@ -628,24 +637,6 @@ class TestAssistantListeningArming:
         )
         assert result.status is speech.SpeechRecognitionStatus.IDLE
         assert result.assistant_session_audio_source == ''
-
-    def test_disarm_leaves_the_command_window_alone(
-        self,
-        speech: SimpleNamespace,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        """Disarming must not cancel an INTENTS window it never armed."""
-        state = _init_state(speech, monkeypatch, tmp_path)
-        waiting = replace(
-            state,
-            status=speech.SpeechRecognitionStatus.INTENTS_WAITING,
-        )
-        result = speech.reducer(
-            waiting,
-            speech.SetAssistantListeningAction(active=False),
-        )
-        assert result.status is speech.SpeechRecognitionStatus.INTENTS_WAITING
 
 
 class TestRunCommand:
@@ -780,38 +771,3 @@ class TestCommandsCatalog:
         entry = next(i for i in result.commands_catalog.items if i.id == target_id)
         assert entry.label == 'Renamed'
         assert entry.sample_phrases == ['do the thing']
-
-
-class TestIntentTimeout:
-    """Listening returns to idle when no command arrives in time."""
-
-    def test_timeout_while_waiting_returns_to_idle(
-        self,
-        speech: SimpleNamespace,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        """A timeout in INTENTS_WAITING resets to IDLE with a blank ack."""
-        state = _init_state(speech, monkeypatch, tmp_path)
-        waiting = replace(
-            state,
-            status=speech.SpeechRecognitionStatus.INTENTS_WAITING,
-        )
-        result = cast(
-            'CompleteReducerResult',
-            speech.reducer(waiting, speech.IntentTimeoutAction()),
-        )
-        assert result.state.status is speech.SpeechRecognitionStatus.IDLE
-        assert result.actions  # RGB blank acknowledgment clears the indicator
-
-    def test_timeout_when_not_waiting_is_noop(
-        self,
-        speech: SimpleNamespace,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        """A timeout while idle leaves the state untouched."""
-        state = _init_state(speech, monkeypatch, tmp_path)
-        result = speech.reducer(state, speech.IntentTimeoutAction())
-        # Not in a CompleteReducerResult; the plain state is returned unchanged.
-        assert result.status is speech.SpeechRecognitionStatus.IDLE

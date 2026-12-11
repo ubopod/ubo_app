@@ -13,6 +13,7 @@ static lv_obj_t *s_header;
 static lv_obj_t *s_title_lbl;
 static lv_obj_t *s_header_progress; /* left: progress-notification ring/spinner strip */
 static lv_obj_t *s_header_signs;    /* right: recording/replaying signs (flex row) */
+static lv_obj_t *s_header_icons;    /* first in s_header_signs: header status icons */
 static lv_obj_t *s_record_sign;     /* recording / audio-recording indicator (blinks) */
 static lv_obj_t *s_replay_sign;     /* replaying indicator (blinks) */
 static lv_obj_t *s_content; /* fixed middle area */
@@ -168,11 +169,24 @@ void ubo_screen_ensure(void)
     lv_obj_remove_style_all(s_header_signs);
     lv_obj_clear_flag(s_header_signs, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(s_header_signs, LV_SIZE_CONTENT, lv_pct(100));
-    lv_obj_align(s_header_signs, LV_ALIGN_RIGHT_MID, -4, 0);
+    /* Same inset as the footer icons, so the right edges line up and the
+     * icons clear the AMOLED's rounded corner. */
+    lv_obj_align(s_header_signs, LV_ALIGN_RIGHT_MID, -6, 0);
     lv_obj_set_flex_flow(s_header_signs, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s_header_signs, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(s_header_signs, 2, 0);
+
+    /* Header status icons (e.g. notification sound level), first in the row so
+     * they sit left of whichever sign is showing. */
+    s_header_icons = lv_obj_create(s_header_signs);
+    lv_obj_remove_style_all(s_header_icons);
+    lv_obj_clear_flag(s_header_icons, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_header_icons, LV_SIZE_CONTENT, lv_pct(100));
+    lv_obj_set_flex_flow(s_header_icons, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_header_icons, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_header_icons, 2, 0);
 
     s_record_sign = lv_label_create(s_header_signs);
     lv_obj_set_style_text_font(s_record_sign, UBO_FONT_ICON, 0);
@@ -488,6 +502,19 @@ void ubo_status_bar_apply(const ubo_status_bar *s)
         lv_obj_set_style_text_color(l, ubo_parse_color(ic->color, UBO_COL_FG), 0);
         lv_label_set_text(l, ic->symbol);
         rendered++;
+    }
+
+    /* Header status icons (header right, left of the signs). */
+    lv_obj_clean(s_header_icons);
+    for (int i = 0; i < s->header_icon_count; i++) {
+        const ubo_status_icon *ic = &s->header_icons[i];
+        if (!ic->symbol || !ic->symbol[0]) {
+            continue;
+        }
+        lv_obj_t *l = lv_label_create(s_header_icons);
+        lv_obj_set_style_text_font(l, UBO_FONT_ICON, 0);
+        lv_obj_set_style_text_color(l, ubo_parse_color(ic->color, UBO_COL_FG), 0);
+        lv_label_set_text(l, ic->symbol);
     }
 
     /* Recording / replaying indicators (header right). Match ubo_gui: the record

@@ -88,6 +88,49 @@ def _notify_failure(content: str) -> None:
     )
 
 
+def _validate_and_resolve_prompt_id(
+    label: str,
+    content: str,
+    prompts: Sequence[SystemPrompt],
+    *,
+    existing: SystemPrompt | None,
+) -> tuple[str | None, str | None]:
+    """Validate form inputs and return ``(prompt_id, error_message)``."""
+    if not label or not content:
+        return None, 'Name and prompt cannot be empty.'
+
+    label_slug = slugify(label)
+    if not label_slug:
+        return None, 'The name must contain letters or digits.'
+
+    if label_slug == DEFAULT_SYSTEM_PROMPT_ID:
+        return None, '"Default" is reserved for the built-in prompt.'
+
+    current_id = existing.id if existing is not None else None
+    other_label_slugs = {
+        slugify(prompt.label) for prompt in prompts if prompt.id != current_id
+    }
+    if label_slug in other_label_slugs:
+        return (
+            None,
+            f'A prompt named "{label}" already exists. '
+            'Edit it or pick another name.',
+        )
+
+    if existing is not None:
+        # Keep the original id so a rename updates in place rather than
+        # orphaning the entry and its enabled flag.
+        return existing.id, None
+
+    existing_ids = {prompt.id for prompt in prompts} | {DEFAULT_SYSTEM_PROMPT_ID}
+    prompt_id = label_slug
+    suffix = 2
+    while prompt_id in existing_ids:
+        prompt_id = f'{label_slug}_{suffix}'
+        suffix += 1
+    return prompt_id, None
+
+
 async def _collect_prompt(existing: SystemPrompt | None) -> None:
     """Run the Web UI form and add (or update) the prompt it returns."""
     with contextlib.suppress(asyncio.CancelledError):
@@ -119,24 +162,15 @@ async def _collect_prompt(existing: SystemPrompt | None) -> None:
 
         label = (result.data.get('label') or '').strip()
         content = (result.data.get('content') or '').strip()
-        if not label or not content:
+        prompt_id, error = _validate_and_resolve_prompt_id(
+            label,
+            content,
+            _current_prompts(),
+            existing=existing,
+        )
+        if error is not None or prompt_id is None:
+            _notify_failure(error or 'Invalid system prompt.')
             return
-
-        if existing is not None:
-            # Keep the original id so a rename updates in place rather than
-            # orphaning the entry and its enabled flag.
-            prompt_id = existing.id
-        else:
-            prompt_id = slugify(label)
-            if not prompt_id:
-                _notify_failure('The name must contain letters or digits.')
-                return
-            if prompt_id in _existing_prompt_ids():
-                _notify_failure(
-                    f'A prompt named "{label}" already exists. '
-                    'Edit it or pick another name.',
-                )
-                return
 
         store.dispatch(
             AssistantAddSystemPromptAction(
@@ -148,8 +182,8 @@ async def _collect_prompt(existing: SystemPrompt | None) -> None:
 
 
 @store.with_state(lambda state: state.assistant.system_prompts)
-def _existing_prompt_ids(prompts: tuple[SystemPrompt, ...]) -> set[str]:
-    return {prompt.id for prompt in prompts}
+def _current_prompts(prompts: tuple[SystemPrompt, ...]) -> tuple[SystemPrompt, ...]:
+    return prompts
 
 
 def _register_detail_menu(prompt: SystemPrompt) -> None:

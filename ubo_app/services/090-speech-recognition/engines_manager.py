@@ -6,8 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from abstraction.wake_word_recognition_mixin import WakeTrigger
-from constants import INTENTS_LISTENING_TIMEOUT_SECONDS
-from matching import expand_phrases, match_recognition, stop_talking_triggers
+from matching import expand_phrases, match_recognition
 from mic_buffer import MicBuffer
 from microwakeword_engine import MicroWakeWordEngine
 from openwakeword_engine import OpenWakeWordEngine
@@ -19,7 +18,6 @@ from ubo_app.store.main import store
 from ubo_app.store.services.audio import AudioReportSampleEvent
 from ubo_app.store.services.speech_recognition import (
     SpeechRecognitionIntent,
-    SpeechRecognitionReportIntentTimeoutAction,
     SpeechRecognitionReportWakeWordDetectionAction,
     SpeechRecognitionStatus,
     WakeMode,
@@ -55,15 +53,14 @@ class EnginesManager:
 
     def __init__(self) -> None:
         """Initialize `EnginesManager`."""
-        # Vosk serves command/intent speech recognition and is also a wake
-        # engine. OpenWakeWord and microWakeWord are wake-only engines. All
-        # enabled wake engines run concurrently over the same mic audio.
+        # Vosk only serves command/intent speech recognition, and only decodes
+        # while a recognition is armed. OpenWakeWord and microWakeWord are the
+        # wake engines; all enabled ones run concurrently over the same mic audio.
         # (Register Picovoice here.)
         self._vosk_engine = VoskEngine()
         self._openwakeword_engine = OpenWakeWordEngine()
         self._microwakeword_engine = MicroWakeWordEngine()
         self._wake_engines: dict[WakeWordEngineName, WakeWordRecognitionMixin] = {
-            WakeWordEngineName.VOSK: self._vosk_engine,
             WakeWordEngineName.OPENWAKEWORD: self._openwakeword_engine,
             WakeWordEngineName.MICROWAKEWORD: self._microwakeword_engine,
         }
@@ -77,12 +74,12 @@ class EnginesManager:
             dict[str, tuple[str, WakeMode]],
         ] = {}
         self._enabled_engines: set[WakeWordEngineName] = set()
+        self._speech_active = False
         # Last detection time *per mode* — debounce de-dupes the same wake (e.g.
-        # a phrase matching both Vosk and OpenWakeWord) without letting one mode's
+        # a word matching both wake engines) without letting one mode's
         # detection suppress another's (notably a STOP_TALKING right after a wake).
         self._last_detection_time: dict[WakeMode, float] = {}
 
-        self._intents_timeout_handle: asyncio.Handle | None = None
         self.mic_buffer = MicBuffer(
             duration_seconds=_MIC_BUFFER_DURATION_SECONDS,
             output_dir=_MIC_BUFFER_OUTPUT_DIR,
@@ -92,9 +89,11 @@ class EnginesManager:
             lambda state: (
                 state.speech_recognition.wake_engines,
                 state.speech_recognition.enabled_wake_modes,
-                # Re-sync when the on-disk model pool changes so an engine whose
-                # model arrived after startup retries its (previously failed) load.
+                # Re-sync when either on-disk model pool changes so an engine
+                # whose model arrived after startup retries its (previously
+                # skipped/failed) load.
                 state.speech_recognition.openwakeword_models,
+                state.speech_recognition.microwakeword_models,
             ),
         )(self._sync_wake_engines)
 
@@ -102,9 +101,6 @@ class EnginesManager:
             lambda state: (
                 state.speech_recognition.status,
                 state.speech_recognition.intents,
-                # The stop-talking phrases ride along in the armed grammar, so an
-                # edit to them has to re-arm it.
-                state.speech_recognition.wake_engines,
                 state.speech_recognition.assistant_session_audio_source,
             ),
         )(self._sync_status)
@@ -133,12 +129,11 @@ class EnginesManager:
             self._cleanup,
         ]
 
-    def wake_word_model(self) -> Model | None:
+    def vosk_model(self) -> Model | None:
         """Return Vosk's loaded Kaldi model, if any.
 
-        Used by the wake-phrase editor to validate words against the Vosk
-        vocabulary; Vosk is always present, so this no longer depends on which
-        engine is the active wake engine. Returns None until the model is loaded.
+        Used by the end-phrase editor to validate words against the Vosk
+        vocabulary. Returns None until the model is loaded.
         """
         return self._vosk_engine.current_model()
 
@@ -152,18 +147,21 @@ class EnginesManager:
         if event.audio_source:
             return
         self.mic_buffer.add(event.timestamp, event.sample)
-        targets = {
-            self._speech_engine,
-            *(self._wake_engines[name] for name in self._enabled_engines),
-        }
-        for engine in targets:
-            await engine.queue_audio_chunk(event.sample_speech_recognition)
+        if self._speech_active:
+            await self._speech_engine.queue_audio_chunk(
+                event.sample_speech_recognition,
+            )
+        for name in self._enabled_engines:
+            await self._wake_engines[name].queue_audio_chunk(
+                event.sample_speech_recognition,
+            )
 
     async def _sync_wake_engines(
         self,
         data: tuple[
             tuple[WakeWordEngineConfig, ...],
             tuple[WakeMode, ...],
+            tuple[str, ...],
             tuple[str, ...],
         ],
     ) -> None:
@@ -174,7 +172,7 @@ class EnginesManager:
         whose mode is switched off in ``enabled_wake_modes`` is dropped; STOP_TALKING
         (Silence) has no switch and always rides along.
         """
-        configs, enabled_wake_modes, _openwakeword_models = data
+        configs, enabled_wake_modes, _openwakeword_models, _microwakeword_models = data
         enabled: set[WakeWordEngineName] = set()
         index: dict[WakeWordEngineName, dict[str, tuple[str, WakeMode]]] = {}
         for config in configs:
@@ -218,18 +216,15 @@ class EnginesManager:
         data: tuple[
             str,
             Sequence[SpeechRecognitionIntent],
-            Sequence[WakeWordEngineConfig],
             str,
         ],
     ) -> None:
         """Arm or disarm the Vosk grammar for the current listening status.
 
-        ``INTENTS_WAITING`` is the standalone command window (10 s timeout);
         ``ASSISTANT_WAITING`` is stage-1 matching riding alongside a quick-chat
-        session, whose lifetime is the assistant's ``is_listening`` rather than a
-        timeout of ours. Both listen for the same phrases.
+        session, whose lifetime is the assistant's ``is_listening``.
         """
-        status, intents, wake_engines, assistant_audio_source = data
+        status, intents, assistant_audio_source = data
         logger.debug(
             'Syncing speech recognition status',
             extra={
@@ -246,51 +241,32 @@ class EnginesManager:
         if status == SpeechRecognitionStatus.IDLE or is_remote_session:
             # A remote-mic session's audio is dropped by ``_queue_chunk``, so Vosk
             # can never hear it — leave the grammar disarmed rather than pretend.
-            self._cancel_intents_timeout()
+            self._speech_active = False
+            await self._speech_engine.deactivate_speech_recognition()
+            return
+
+        phrases = [
+            phrase
+            for intent in intents
+            for phrase in expand_phrases(intent.phrases)
+        ]
+        if not phrases:
+            # No local commands are configured — leave Vosk disarmed instead of
+            # decoding every Short Chat chunk against ``["[unk]"]``.
+            self._speech_active = False
             await self._speech_engine.deactivate_speech_recognition()
             return
 
         # ``activate_speech_recognition`` refuses to re-enter while a recognition
-        # is ongoing, and this autorun re-fires on every intent / trigger edit.
+        # is ongoing, and this autorun re-fires on every intent edit.
         await self._speech_engine.deactivate_speech_recognition()
-        await self._speech_engine.activate_speech_recognition(
-            phrases=[
-                *(
-                    phrase
-                    for intent in intents
-                    for phrase in expand_phrases(intent.phrases)
-                ),
-                *stop_talking_triggers(wake_engines),
-            ],
-        )
-
-        if status == SpeechRecognitionStatus.INTENTS_WAITING:
-            self._start_intents_timeout()
-        else:
-            self._cancel_intents_timeout()
-
-    def _start_intents_timeout(self) -> None:
-        """(Re)arm the timer that ends intent-listening if no command arrives."""
-        self._cancel_intents_timeout()
-        self._intents_timeout_handle = create_task(self._intents_timeout())
-
-    def _cancel_intents_timeout(self) -> None:
-        """Cancel a pending intent-listening timeout, if any."""
-        if self._intents_timeout_handle is not None:
-            self._intents_timeout_handle.cancel()
-            self._intents_timeout_handle = None
-
-    async def _intents_timeout(self) -> None:
-        """Leave intent-listening mode after the timeout with no command."""
-        await asyncio.sleep(INTENTS_LISTENING_TIMEOUT_SECONDS)
-        logger.info('Intent listening timed out; returning to idle')
-        store.dispatch(SpeechRecognitionReportIntentTimeoutAction())
+        self._speech_active = True
+        await self._speech_engine.activate_speech_recognition(phrases=phrases)
 
     @store.with_state(
         lambda state: (
             state.speech_recognition.status,
             state.speech_recognition.intents,
-            state.speech_recognition.wake_engines,
         ),
     )
     def handle_speech_recognition(
@@ -298,24 +274,18 @@ class EnginesManager:
         data: tuple[
             SpeechRecognitionStatus,
             Sequence[SpeechRecognitionIntent],
-            Sequence[WakeWordEngineConfig],
         ],
         recognition: Recognition,
     ) -> None:
         """Dispatch whatever the armed grammar just matched.
 
-        Whether a matched command runs a voice shortcut or short-circuits a
-        quick-chat turn is the reducer's call, from ``status``.
+        The reducer runs a matched command and ends the quick-chat turn.
         """
-        status, intents, wake_engines = data
+        status, intents = data
         if status == SpeechRecognitionStatus.IDLE:
             return
 
-        action = match_recognition(
-            recognition.text,
-            intents,
-            stop_talking_triggers(wake_engines),
-        )
+        action = match_recognition(recognition.text, intents)
         if action is None:
             return
 
@@ -366,15 +336,13 @@ class EnginesManager:
                 return
             self._last_detection_time[mode] = now
 
-        if mode != WakeMode.INTENTS:
-            # Persist the rolling mic buffer for the assistant wake/stop phrases.
-            # Run the synchronous WAV write off the loop so the dispatch isn't
-            # delayed.
-            await asyncio.get_event_loop().run_in_executor(
-                None,
-                self.mic_buffer.dump,
-                value,
-            )
+        # Persist the rolling mic buffer. Run the synchronous WAV write off the
+        # loop so the dispatch isn't delayed.
+        await asyncio.get_event_loop().run_in_executor(
+            None,
+            self.mic_buffer.dump,
+            value,
+        )
         store.dispatch(
             SpeechRecognitionReportWakeWordDetectionAction(
                 engine_name=engine_name.value,
@@ -399,12 +367,8 @@ class EnginesManager:
         self._monitor_tasks.append(task)
 
     def _cleanup(self) -> None:
-        """Cleanup function to stop all engines (each instance once).
-
-        Vosk is both the speech engine and a wake engine, so de-dupe by instance
-        to avoid a double ``stop()`` whose ordering could matter.
-        """
+        """Cleanup function to stop all engines."""
         for task in self._monitor_tasks:
             task.cancel()
-        for engine in {self._speech_engine, *self._wake_engines.values()}:
+        for engine in (self._speech_engine, *self._wake_engines.values()):
             engine.stop()

@@ -24,7 +24,6 @@ from constants import (
     BIRTH_DEBOUNCE_INTERVAL,
     HA_STATUS_TOPIC,
     HOME_ASSISTANT_COMPOSITION_ID,
-    LOOPBACK_HOSTS,
     MAX_OUTBOUND_PAYLOAD,
     MAX_TOPIC_BYTES,
     MQTT_PASSWORD_SECRET_ID,
@@ -77,6 +76,7 @@ if TYPE_CHECKING:
 _queue: asyncio.Queue[MqttPublishEvent] | None = None
 _announce_event: asyncio.Event | None = None
 _settings_changed: asyncio.Event | None = None
+_bridge_loop: asyncio.AbstractEventLoop | None = None
 _last_overflow_log = 0.0
 
 
@@ -103,6 +103,10 @@ class BridgeState:
     # `loop.time()` of the last handled Home Assistant birth; see
     # `_handle_home_assistant_birth`.
     last_birth: float | None = None
+    # `loop.time()` when the current session finished its handshake and
+    # discovery, so `bridge_task` can reset reconnect backoff after a healthy
+    # session drops instead of staying pinned at `RECONNECT_MAX`.
+    connected_at: float | None = None
     # Owns every task a session spawns, so none of them outlive the service.
     scope: TaskScope = field(default_factory=lambda: TaskScope('mqtt:session'))
 
@@ -125,11 +129,6 @@ class ConnectionTarget:
         self.use_tls = broker.use_tls
         self.ca_cert_path = broker.ca_cert_path or None
         self.source = broker.source
-
-    @property
-    def is_loopback(self) -> bool:
-        """Whether this target is the pod's own bundled broker."""
-        return self.host in LOOPBACK_HOSTS
 
 
 # `read_secret` is a synchronous dotenv file read and `_resolve_target` runs on
@@ -284,16 +283,31 @@ def enqueue(event: MqttPublishEvent) -> None:
 
 def request_announce() -> None:
     """Ask the live session to rebuild and republish the discovery payload."""
-    if _announce_event is not None:
-        _announce_event.set()
+    event = _announce_event
+    loop = _bridge_loop
+    if event is None:
+        return
+    if loop is not None and not loop.is_closed():
+        loop.call_soon_threadsafe(event.set)
+    else:
+        event.set()
 
 
 def request_reconnect() -> None:
     """Tell the supervisor the settings it connected with have changed."""
-    # The password may be among what changed; the next resolve re-reads it.
-    _password_cache.clear()
-    if _settings_changed is not None:
-        _settings_changed.set()
+    event = _settings_changed
+    loop = _bridge_loop
+
+    def _apply() -> None:
+        # The password may be among what changed; the next resolve re-reads it.
+        _password_cache.clear()
+        if event is not None:
+            event.set()
+
+    if loop is not None and not loop.is_closed():
+        loop.call_soon_threadsafe(_apply)
+    else:
+        _apply()
 
 
 @store.with_state(lambda state: state.mqtt.published_components)
@@ -564,6 +578,7 @@ async def _session(
             # when the toggle flips, via the settings-changed event.
             await client.subscribe(command_subscription(serial), qos=0)
         await _publish_discovery(client, serial, bridge.published)
+        bridge.connected_at = asyncio.get_running_loop().time()
 
         # `report_errors=False`: the first exception is re-raised below and
         # reported by `bridge_task`, which also owns the backoff.
@@ -619,18 +634,28 @@ async def _session(
             if not task.cancelled() and task.exception() is not None
         ]
         if not failures:
-            # Leaving deliberately — the bridge was switched off, the broker was
-            # changed, or the service is stopping. The Last Will only fires on an
-            # ungraceful drop, so without this the broker keeps a retained
-            # `online` for a pod that is no longer there.
-            with contextlib.suppress(Exception):
-                await client.publish(
-                    availability_topic(serial),
-                    b'offline',
-                    qos=1,
-                    retain=True,
-                )
-            return
+            if (
+                bridge.end_event.is_set()
+                or bridge.settings_changed.is_set()
+                or any(task.cancelled() for task in done)
+            ):
+                # Leaving deliberately — the bridge was switched off, the broker
+                # was changed, or the service is stopping. The Last Will only
+                # fires on an ungraceful drop, so without this the broker keeps
+                # a retained `online` for a pod that is no longer there.
+                with contextlib.suppress(Exception):
+                    await client.publish(
+                        availability_topic(serial),
+                        b'offline',
+                        qos=1,
+                        retain=True,
+                    )
+                return
+            # A session task (e.g. `client.messages`) ended cleanly without a
+            # stop or settings change — treat as a dropped connection so the
+            # supervisor backs off instead of spinning in a 0 ms reconnect loop.
+            msg = 'Broker closed the connection'
+            raise aiomqtt.MqttError(msg)
 
         # A finished pump or watcher means the connection broke; re-raise so the
         # caller can back off and reconnect.
@@ -708,6 +733,37 @@ async def close_session_tasks() -> None:
         await _scope.aclose()
 
 
+def _was_healthy_session(bridge: BridgeState) -> bool:
+    """Whether the session stayed live long enough to reset reconnect backoff.
+
+    A healthy session that drops after running cleanly should reconnect
+    promptly instead of inheriting a stale 60 s backoff from earlier failures,
+    while a broker that accepts and immediately kicks us still backs off.
+    """
+    return (
+        bridge.connected_at is not None
+        and asyncio.get_running_loop().time() - bridge.connected_at >= RECONNECT_MIN
+    )
+
+
+async def _back_off(
+    bridge: BridgeState,
+    backoff: float,
+    exception: Exception,
+) -> float:
+    """Report a session error, sleep the retry delay, and return the next delay."""
+    if _was_healthy_session(bridge):
+        backoff = RECONNECT_MIN
+    store.dispatch(
+        MqttSetStatusAction(
+            status=MqttConnectionStatus.ERROR,
+            error=str(exception),
+        ),
+    )
+    await _idle(bridge, backoff)
+    return min(backoff * 2, RECONNECT_MAX)
+
+
 async def bridge_task(end_event: asyncio.Event) -> None:
     """Keep a broker session up for as long as there is anything to publish.
 
@@ -715,7 +771,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
     until at least one service has contributed an entity *and* the configured
     broker looks reachable.
     """
-    global _announce_event, _scope, _settings_changed  # noqa: PLW0603
+    global _announce_event, _bridge_loop, _scope, _settings_changed  # noqa: PLW0603
 
     bridge = BridgeState(
         queue=asyncio.Queue(maxsize=OUTBOUND_QUEUE_SIZE),
@@ -727,6 +783,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
     )
     # `_queue` is deliberately *not* set here — `_accept_publishes` opens it only
     # while a session is live, so a producer cannot fill it while disconnected.
+    _bridge_loop = asyncio.get_running_loop()
     _announce_event = bridge.announce_event
     _settings_changed = bridge.settings_changed
     _scope = bridge.scope
@@ -745,6 +802,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
             # the previous session was tearing down.
             bridge.settings_changed.clear()
 
+            bridge.connected_at = None
             target: ConnectionTarget | None = None
             try:
                 # The pre-flight reads sit inside the `try` too: they read
@@ -754,7 +812,10 @@ async def bridge_task(end_event: asyncio.Event) -> None:
                 target = _resolve_target()
                 if (
                     target is None
-                    or not get_mqtt_components()
+                    or (
+                        not _offerable(get_mqtt_components())
+                        and not bridge.published
+                    )
                     or not _is_broker_reachable(target)
                 ):
                     if last_status is not MqttConnectionStatus.DISABLED:
@@ -781,14 +842,7 @@ async def bridge_task(end_event: asyncio.Event) -> None:
                     extra={'error': str(exception)},
                 )
                 last_status = MqttConnectionStatus.ERROR
-                store.dispatch(
-                    MqttSetStatusAction(
-                        status=MqttConnectionStatus.ERROR,
-                        error=str(exception),
-                    ),
-                )
-                await _idle(bridge, backoff)
-                backoff = min(backoff * 2, RECONNECT_MAX)
+                backoff = await _back_off(bridge, backoff, exception)
             # Anything that is not an `MqttError` — a malformed contribution, a
             # bad discovery payload, a missing store slice in the pre-flight —
             # would otherwise escape this loop and leave the bridge dead until
@@ -803,17 +857,11 @@ async def bridge_task(end_event: asyncio.Event) -> None:
                 with contextlib.suppress(Exception):
                     report_service_error()
                 last_status = MqttConnectionStatus.ERROR
-                store.dispatch(
-                    MqttSetStatusAction(
-                        status=MqttConnectionStatus.ERROR,
-                        error=str(exception),
-                    ),
-                )
-                await _idle(bridge, backoff)
-                backoff = min(backoff * 2, RECONNECT_MAX)
+                backoff = await _back_off(bridge, backoff, exception)
             else:
                 backoff = RECONNECT_MIN
     finally:
+        _bridge_loop = None
         _announce_event = None
         _settings_changed = None
         _scope = None

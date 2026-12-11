@@ -148,9 +148,10 @@ Related tests (unit tier runs with `uv run poe test:unit`):
 | `tests/store/test_docker_image_matching.py` | Unit        | Mapping running containers back to registered `IMAGES`.         |
 | `tests/store/test_docker_port_binding.py`   | Unit        | Host-port binding derivation (`apps/_port_binding.py`).         |
 | `tests/store/test_docker_lan_toggle.py`     | Unit        | `expose_to_lan` intent → loopback vs `0.0.0.0` + rebind.       |
+| `tests/store/test_docker_compose_yaml.py`   | Unit        | Compose renderer (`apps/_compose.py`): indentation, multi-line, rebind compatibility. |
 | `tests/store/test_docker_zigbee_intent.py`  | Unit        | Zigbee passthrough intent → render-time compose derivation.    |
 | `tests/store/test_docker_app_categories.py` | Unit        | App categorization in the menu.                                 |
-| `tests/store/test_docker_{home_assistant,hermes,node_red,envoy,pangolin}_app.py` | Unit | Per-app `ContainerEntry` render/prepare behavior. |
+| `tests/store/test_docker_{home_assistant,home_bridge,hermes,openclaw,node_red,envoy,pangolin}_app.py` | Unit | Per-app `ContainerEntry` render/prepare behavior. |
 
 **Maintenance when you change this service:**
 

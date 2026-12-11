@@ -30,6 +30,38 @@ import {
 import { useAppState } from "../store/useAppState";
 import { parseColoredIcon } from "../utils/color-markup";
 
+/**
+ * The device colours neutral icons white for its black screen. Here that
+ * would vanish on the light theme, so white follows the theme's text colour.
+ */
+function themeColor(color: string | undefined): string | undefined {
+  const trimmed = color?.trim();
+  return trimmed && /^(white|#fff|#ffffff|#ffffffff)$/i.test(trimmed)
+    ? "text.primary"
+    : trimmed || undefined;
+}
+
+function renderStatusIcon(
+  icon: { symbol?: string; color?: string },
+  key: string,
+  fallbackColor: string,
+) {
+  const parsed = parseColoredIcon(icon.symbol ?? "");
+  return (
+    <Typography
+      key={key}
+      sx={{
+        fontFamily: "ArimoNerdFont",
+        fontSize: 18,
+        color: themeColor(parsed.color || icon.color) || fallbackColor,
+        lineHeight: 1,
+      }}
+    >
+      {parsed.icon}
+    </Typography>
+  );
+}
+
 interface StatusBarProps {
   data: StatusBarData.AsObject | null;
   store: StoreServiceClient;
@@ -38,6 +70,7 @@ interface StatusBarProps {
 export function StatusBar({ data, store }: StatusBarProps) {
   const { system } = useAppState();
   const icons = data?.icons?.itemsList ?? [];
+  const headerIcons = data?.headerIcons?.itemsList ?? [];
   const progressNotifications =
     data?.progressNotifications?.itemsList ?? [];
   const clock = data?.clock ?? "";
@@ -77,22 +110,13 @@ export function StatusBar({ data, store }: StatusBarProps) {
     >
       {/* Status icons */}
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flex: 1 }}>
-        {icons.map((icon, index) => {
-          const parsed = parseColoredIcon(icon.symbol ?? "");
-          return (
-            <Typography
-              key={index}
-              sx={{
-                fontFamily: "ArimoNerdFont",
-                fontSize: 18,
-                color: parsed.color || icon.color || "text.secondary",
-                lineHeight: 1,
-              }}
-            >
-              {parsed.icon}
-            </Typography>
-          );
-        })}
+        {/* Header icons (e.g. notification sound level) lead the strip. */}
+        {headerIcons.map((icon, index) =>
+          renderStatusIcon(icon, `header-${index}`, "text.primary"),
+        )}
+        {icons.map((icon, index) =>
+          renderStatusIcon(icon, String(index), "text.secondary"),
+        )}
         {data?.isRecordingAudio && (
           <FiberManualRecord sx={{ fontSize: 14, color: "error.main" }} />
         )}

@@ -256,12 +256,9 @@ def _construct_cloud_llm(
     api_key: str,
 ) -> LLMService[Any] | None:
     if provider_id == 'openai':
-        from pipecat.services.openai.llm import OpenAILLMService
+        from ubo_assistant.openai_llm import create_openai_service
 
-        return OpenAILLMService(
-            api_key=api_key,
-            settings=OpenAILLMService.Settings(model=model),
-        )
+        return create_openai_service(api_key=api_key, model=model)
     if provider_id == 'grok':
         from pipecat.services.xai.llm import GrokLLMService
 
@@ -281,12 +278,9 @@ def _construct_cloud_llm(
             ),
         )
     if provider_id == 'anthropic':
-        from pipecat.services.anthropic.llm import AnthropicLLMService
+        from ubo_assistant.anthropic_llm import create_anthropic_service
 
-        return AnthropicLLMService(
-            api_key=api_key,
-            settings=AnthropicLLMService.Settings(model=model),
-        )
+        return create_anthropic_service(api_key=api_key, model=model)
     if provider_id == 'qwen':
         from pipecat.services.qwen.llm import QwenLLMService
 
@@ -394,6 +388,9 @@ async def _build_tts(  # noqa: C901, PLR0912
             sample_rate=24000,
             model='eleven_turbo_v2_5',
             enable_logging=True,
+            # Pipecat 1.4.0's default: hold frames until a turn's audio has
+            # played, instead of synthesizing the next turn concurrently.
+            pause_frame_processing=True,
         )
 
     if provider_id == 'rime':

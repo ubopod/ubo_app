@@ -31,6 +31,7 @@ from ubo_app.utils.apt import is_package_installed
 from ubo_app.utils.async_ import create_task
 from ubo_app.utils.error_handlers import report_service_error
 from ubo_app.utils.monitor_unit import is_unit_active
+from ubo_app.utils.process import run_subprocess
 from ubo_app.utils.server import send_command
 
 
@@ -49,18 +50,15 @@ async def _check_status() -> None:
     is_signed_in = None
     status_data: ConnectServiceStatus | None = None
     try:
-        process = await asyncio.create_subprocess_exec(
+        returncode, stdout_bytes, _ = await run_subprocess(
             '/usr/bin/env',
             'rpi-connect',
             'status',
-            stdout=asyncio.subprocess.PIPE,
+            timeout=3,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        await asyncio.wait_for(process.wait(), timeout=3)
-        if process.returncode is None:
-            process.kill()
-        if process.stdout and process.returncode == 0:
-            output = (await process.stdout.read()).decode()
+        if returncode == 0 and stdout_bytes:
+            output = stdout_bytes.decode(errors='replace')
 
             logger.debug(
                 'RPi Connect raw status output',
@@ -187,16 +185,17 @@ def uninstall_rpi_connect() -> None:
 def sign_out() -> None:
     async def act() -> None:
         try:
-            process = await asyncio.create_subprocess_exec(
+            await run_subprocess(
                 '/usr/bin/env',
                 'rpi-connect',
                 'signout',
+                timeout=15,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                check=True,
             )
-            await process.wait()
             await check_status()
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, TimeoutError):
             store.dispatch(
                 NotificationsAddAction(
                     notification=Notification(

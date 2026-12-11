@@ -47,6 +47,9 @@ def users_handler(command: str, username: str | None = None) -> str | None:
             result.check_returncode()
             return result.stdout
         if command == 'delete' and username:
+            if username == 'ubo':
+                logger.warning('Refusing to delete protected user account "ubo".')
+                return None
             result = subprocess.run(  # noqa: S603
                 Path(__file__).parent / 'scripts' / 'delete_account.sh',
                 check=False,

@@ -13,6 +13,7 @@ from engines_registry import (
 from redux import CompleteReducerResult, InitializationActionError
 from redux.basic_types import InitAction
 
+from ubo_app.colors import DANGER_COLOR
 from ubo_app.logger import logger
 from ubo_app.store.services.assistant import (
     DEFAULT_MODELS,
@@ -97,6 +98,7 @@ from ubo_app.store.services.assistant import (
     AssistantTTSName,
     AssistantUpdateProvidersAction,
     AssistantVoiceChangedEvent,
+    CustomLLMModel,
     ElevenLabsVoiceEntry,
     GenericLLMProvider,
     MoonshineDownloadedModels,
@@ -135,6 +137,18 @@ if TYPE_CHECKING:
     from ubo_app.store.services.rgb_ring import RgbRingAction
 
 
+def _at_least_one_system_prompt_notification() -> NotificationsAddAction:
+    return NotificationsAddAction(
+        notification=Notification(
+            id='assistant:system_prompt:invalid',
+            title='System Prompt',
+            content='At least one system prompt must be enabled.',
+            color=DANGER_COLOR,
+            display_type=NotificationDisplayType.FLASH,
+        ),
+    )
+
+
 def _make_run_pipeline_event(  # noqa: PLR0913
     state: AssistantState,
     *,
@@ -151,6 +165,7 @@ def _make_run_pipeline_event(  # noqa: PLR0913
     system_prompt: str | None = None,
     enable_tools: bool = False,
     play_locally: bool = True,
+    include_test_tool: bool = False,
 ) -> AssistantRunPipelineEvent:
     """Build the canonical run-pipeline event, resolving providers/model from state."""
     resolved_llm = llm_provider if llm_provider is not None else state.selected_llm
@@ -171,6 +186,7 @@ def _make_run_pipeline_event(  # noqa: PLR0913
         system_prompt=system_prompt,
         enable_tools=enable_tools,
         play_locally=play_locally,
+        include_test_tool=include_test_tool,
         # Resolve per-engine selections so the request handler doesn't fall
         # back to hardcoded module defaults (live and one-shot pipelines must
         # agree on the same Vosk model / Piper voice / Kokoro voice / cloud voice).
@@ -254,6 +270,21 @@ def reducer(
                     llm_name: action.model,
                 },
             )
+            if action.custom_models is not None:
+                new_state = replace(
+                    new_state,
+                    custom_llm_models=(
+                        *(
+                            entry
+                            for entry in state.custom_llm_models
+                            if entry.llm_name != llm_name
+                        ),
+                        *(
+                            CustomLLMModel(llm_name=llm_name, model=model)
+                            for model in dict.fromkeys(action.custom_models)
+                        ),
+                    ),
+                )
             return CompleteReducerResult(
                 state=new_state,
                 events=[
@@ -550,30 +581,50 @@ def reducer(
 
         case AssistantAddSystemPromptAction():
             # Upsert by id so the edit flow (which reuses the entry's existing
-            # id even when the label changes) updates in place. The enabled
-            # flag is carried over so editing never silently deactivates a
-            # prompt that was in use.
-            previous = next(
+            # id even when the label changes) updates in place and keeps its
+            # list/composition position. The enabled flag is carried over so
+            # editing never silently deactivates a prompt that was in use.
+            prompt_id = action.prompt_id.strip()
+            label = action.label.strip()
+            content = action.content.strip()
+            if (
+                not prompt_id
+                or prompt_id == DEFAULT_SYSTEM_PROMPT_ID
+                or not label
+                or not content
+            ):
+                return state
+            existing_index = next(
                 (
-                    prompt
-                    for prompt in state.system_prompts
-                    if prompt.id == action.prompt_id
+                    index
+                    for index, prompt in enumerate(state.system_prompts)
+                    if prompt.id == prompt_id
                 ),
                 None,
             )
-            system_prompts = (
-                *(
-                    prompt
-                    for prompt in state.system_prompts
-                    if prompt.id != action.prompt_id
-                ),
-                SystemPrompt(
-                    id=action.prompt_id,
-                    label=action.label,
-                    content=action.content,
-                    is_enabled=previous.is_enabled if previous else True,
-                ),
-            )
+            if existing_index is not None:
+                previous = state.system_prompts[existing_index]
+                updated = SystemPrompt(
+                    id=prompt_id,
+                    label=label,
+                    content=content,
+                    is_enabled=previous.is_enabled,
+                )
+                system_prompts = (
+                    *state.system_prompts[:existing_index],
+                    updated,
+                    *state.system_prompts[existing_index + 1 :],
+                )
+            else:
+                system_prompts = (
+                    *state.system_prompts,
+                    SystemPrompt(
+                        id=prompt_id,
+                        label=label,
+                        content=content,
+                        is_enabled=True,
+                    ),
+                )
             return replace(
                 state,
                 system_prompts=system_prompts,
@@ -586,19 +637,57 @@ def reducer(
                 for prompt in state.system_prompts
                 if prompt.id != action.prompt_id
             )
+            active_system_prompt = compose_active_system_prompt(system_prompts)
+            # Never leave zero system prompts enabled: if the last enabled
+            # custom prompt is removed while Default is off, re-enable Default.
+            is_default_enabled = (
+                state.is_default_system_prompt_enabled or not active_system_prompt
+            )
             return replace(
                 state,
                 system_prompts=system_prompts,
-                active_system_prompt=compose_active_system_prompt(system_prompts),
+                is_default_system_prompt_enabled=is_default_enabled,
+                active_system_prompt=active_system_prompt,
             )
 
         case AssistantToggleSystemPromptAction():
             if action.prompt_id == DEFAULT_SYSTEM_PROMPT_ID:
+                if (
+                    state.is_default_system_prompt_enabled
+                    and not state.active_system_prompt
+                ):
+                    return CompleteReducerResult(
+                        state=state,
+                        actions=[_at_least_one_system_prompt_notification()],
+                    )
                 return replace(
                     state,
                     is_default_system_prompt_enabled=(
                         not state.is_default_system_prompt_enabled
                     ),
+                )
+            target = next(
+                (
+                    prompt
+                    for prompt in state.system_prompts
+                    if prompt.id == action.prompt_id
+                ),
+                None,
+            )
+            if target is None:
+                return state
+            if (
+                target.is_enabled
+                and not state.is_default_system_prompt_enabled
+                and not any(
+                    prompt.is_enabled and prompt.content.strip()
+                    for prompt in state.system_prompts
+                    if prompt.id != action.prompt_id
+                )
+            ):
+                return CompleteReducerResult(
+                    state=state,
+                    actions=[_at_least_one_system_prompt_notification()],
                 )
             system_prompts = tuple(
                 replace(prompt, is_enabled=not prompt.is_enabled)
@@ -914,6 +1003,7 @@ def reducer(
                         system_prompt=action.system_prompt,
                         enable_tools=action.enable_tools,
                         play_locally=action.play_locally,
+                        include_test_tool=action.include_test_tool,
                     ),
                 ],
             )

@@ -74,7 +74,7 @@ _auto_read_cache: dict[str, ReadableInformation] = {}
 @store.with_state(
     lambda state: (
         state.speech_synthesis.is_prefer_local_enabled,
-        state.assistant.provider_setup_status,
+        getattr(getattr(state, 'assistant', None), 'provider_setup_status', {}),
     ),
 )
 def _preferred_tts_provider(
@@ -201,7 +201,7 @@ def _toggle_screen_reader() -> None:
     @store.with_state(
         lambda state: (
             state.speech_synthesis.is_screen_reader_enabled,
-            state.assistant.provider_setup_status,
+            getattr(getattr(state, 'assistant', None), 'provider_setup_status', {}),
         ),
     )
     def _toggle(data: tuple[bool, dict[str, bool]]) -> None:
@@ -228,7 +228,7 @@ def _toggle_prefer_local() -> None:
     lambda state: (
         state.speech_synthesis.is_screen_reader_enabled,
         state.speech_synthesis.is_prefer_local_enabled,
-        state.assistant.provider_setup_status,
+        getattr(getattr(state, 'assistant', None), 'provider_setup_status', {}),
     ),
 )
 def update_screen_reader_dynamic_menu(

@@ -17,7 +17,6 @@ from ubo_app.colors import INFO_COLOR, SUCCESS_COLOR
 from ubo_app.constants import WEB_UI_HOTSPOT_PASSWORD
 from ubo_app.logger import logger
 from ubo_app.store.core.types import (
-    OpenRenderAction,
     RegisterSettingAppAction,
     SettingsCategory,
 )
@@ -109,16 +108,7 @@ async def _check_connection() -> None:
         display_type=NotificationDisplayType.STICKY,
         actions=[
             NotificationDispatchItem(
-                store_action=OpenRenderAction(
-                    kind='status',
-                    title='Creating WiFi Connection',
-                    props={
-                        'icon': '󱛃',
-                        'text': 'Creating Scanned WiFi Connection',
-                        'icon_size': 56,
-                        'text_font_size': 19,
-                    },
-                ),
+                store_action=WiFiInputConnectionAction(),
                 label='Add WiFi',
                 icon='󱚾',
                 background_color=INFO_COLOR,

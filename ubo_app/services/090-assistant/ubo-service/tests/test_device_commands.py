@@ -121,6 +121,16 @@ class ToolSchemaTests(unittest.TestCase):
         # A command with no samples still gets listed.
         self.assertIn('tv: TV', tool.description)  # noqa: PT009
 
+    def test_tool_and_prompt_use_local_commands_terminology(self) -> None:
+        """Tool schema and system instructions use the 'local commands' name."""
+        from ubo_assistant.constants import DEFAULT_TOOLS_MESSAGE
+
+        tool = _run_device_command_tool(create_ubo_standard_tools([_LIGHTS]))
+        self.assertIn('local commands', tool.description)  # noqa: PT009
+        self.assertNotIn('voice shortcuts', tool.description)  # noqa: PT009
+        self.assertIn('local commands', DEFAULT_TOOLS_MESSAGE)  # noqa: PT009
+        self.assertNotIn('voice shortcuts', DEFAULT_TOOLS_MESSAGE)  # noqa: PT009
+
 
 class CatalogAutorunTests(unittest.TestCase):
     """Parsing the catalog off the gRPC autorun."""

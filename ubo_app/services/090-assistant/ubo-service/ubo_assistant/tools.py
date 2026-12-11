@@ -8,19 +8,159 @@ exposes.
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+from mcp import ClientSession
 from mcp.client.session_group import StreamableHttpParameters
+from mcp.shared.exceptions import MCPError
 from pipecat.adapters.schemas.function_schema import FunctionSchema
 from pipecat.adapters.schemas.tools_schema import ToolsSchema
-from pipecat.services.mcp_service import MCPClient
+from pipecat.services.mcp_service import (
+    MCPClient,
+    _connect_failure_cause,  # pyright: ignore[reportPrivateUsage]
+    _streamable_http_transport,  # pyright: ignore[reportPrivateUsage]
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
+    from mcp import types
+
+    # mcp 2 types a session's streams with these protocols and exports them
+    # from no public module.
+    from mcp.shared._stream_protocols import ReadStream, WriteStream
+    from mcp.shared.message import SessionMessage
     from pipecat.services.llm_service import LLMService
+
+# Deadline for every request to the gateway, tool calls included. Listing tools
+# goes through to every backend (often a `docker run` or `npx`), which takes up
+# to ~20 s on a Pi 4, so this leaves headroom. Without a deadline, a request
+# whose connection died is never answered: the mcp client drops transport
+# errors instead of failing the pending request.
+GATEWAY_REQUEST_TIMEOUT_SECONDS = 60.0
+GATEWAY_CONNECT_ATTEMPTS = 3
+GATEWAY_CONNECT_RETRY_DELAY_SECONDS = 2.0
+# The gateway answers 404 for a session id it no longer knows. mcp's streamable
+# HTTP client passes on the gateway's own JSON-RPC error ("Session not found")
+# and uses "Session terminated" when the 404 carries none.
+SESSION_LOST_MESSAGES = frozenset({'Session not found', 'Session terminated'})
+
+
+class GatewaySession(ClientSession):
+    """MCP session with a request deadline that reports when it has been ended."""
+
+    def __init__(
+        self,
+        read_stream: ReadStream[SessionMessage | Exception],
+        write_stream: WriteStream[SessionMessage],
+        *,
+        on_session_lost: Callable[[], None],
+    ) -> None:
+        """Initialize the session over the given transport streams."""
+        super().__init__(
+            read_stream,
+            write_stream,
+            read_timeout_seconds=GATEWAY_REQUEST_TIMEOUT_SECONDS,
+        )
+        self._on_session_lost = on_session_lost
+        self._session_lost_reported = False
+
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any] | None = None,
+        *args: Any,  # noqa: ANN401 - forwarded unchanged to mcp
+        **kwargs: Any,  # noqa: ANN401 - forwarded unchanged to mcp
+    ) -> types.CallToolResult:
+        """Call a tool, reporting a session the gateway has ended."""
+        try:
+            return await super().call_tool(name, arguments, *args, **kwargs)
+        except MCPError as error:
+            if (
+                error.error.message in SESSION_LOST_MESSAGES
+                and not self._session_lost_reported
+            ):
+                self._session_lost_reported = True
+                self._on_session_lost()
+            raise
+
+
+class GatewayMCPClient(MCPClient):
+    """Pipecat MCP client for the ubo gateway, using a ``GatewaySession``.
+
+    Pipecat builds its ``ClientSession`` without a request deadline and offers
+    no way to pass one, so ``_run_session`` mirrors pipecat's single-task
+    session owner with ``GatewaySession`` swapped in. Keeping pipecat's
+    ``start``/``close`` machinery intact ensures open and close run on the
+    same task (as anyio requires) and ``close()`` actually tears down the
+    transport across tasks.
+    """
+
+    def __init__(
+        self,
+        *,
+        url: str,
+        token: str,
+        on_session_lost: Callable[[], None],
+    ) -> None:
+        """Initialize the client for the gateway at ``url``."""
+        self._gateway_params = StreamableHttpParameters(
+            url=url,
+            headers={'Authorization': f'Bearer {token}'},
+        )
+        super().__init__(server_params=self._gateway_params)
+        self._on_session_lost = on_session_lost
+
+    async def _run_session(
+        self,
+        ready: asyncio.Future[Any],
+        closing: asyncio.Event,
+    ) -> None:
+        """Own the gateway transport and session on one task until closed."""
+        exit_stack = AsyncExitStack()
+        await exit_stack.__aenter__()
+        try:
+            read_stream, write_stream = await exit_stack.enter_async_context(
+                _streamable_http_transport(self._gateway_params),
+            )
+            session = await exit_stack.enter_async_context(
+                GatewaySession(
+                    read_stream,
+                    write_stream,
+                    on_session_lost=self._on_session_lost,
+                ),
+            )
+            await session.initialize()
+        except BaseException as raised:
+            unwound: BaseException | None = None
+            try:
+                await exit_stack.aclose()
+            except BaseException as exc:  # noqa: BLE001
+                unwound = exc
+            if not ready.cancelled():
+                ready.set_exception(
+                    _connect_failure_cause(unwound, raised)
+                    or ConnectionError(f'{self} could not connect to the MCP gateway'),
+                )
+            if isinstance(raised, asyncio.CancelledError):
+                raise
+            return
+
+        self._exit_stack = exit_stack
+        self._active_session = session
+        try:
+            if ready.cancelled():
+                return
+            ready.set_result(None)
+            await closing.wait()
+        finally:
+            self._active_session = None
+            self._exit_stack = None
+            await exit_stack.aclose()
 
 
 @dataclass(frozen=True)
@@ -65,8 +205,8 @@ def _create_run_device_command_function(
     return FunctionSchema(
         name='run_device_command',
         description=(
-            'Run one of the voice shortcuts the user has configured on their '
-            'device. Use this when the user asks for something a shortcut '
+            'Run one of the local commands the user has configured on their '
+            'device. Use this when the user asks for something a local command '
             'already does, even if they phrased it differently.\n'
             f'Available commands:\n{descriptions}'
         ),
@@ -201,16 +341,23 @@ async def create_combined_tools(
     gateway_url: str | None = None,
     gateway_token: str | None = None,
     device_commands: Sequence[DeviceCommand] = (),
+    on_gateway_session_lost: Callable[[], None],
 ) -> CombinedTools:
     """Create combined tools schema with standard and gateway-provided tools.
+
+    The gateway connection is retried: an MCP server change makes the gateway
+    restart, and a connection that lands on the server being shut down gets no
+    answer until the request deadline expires.
 
     Args:
         llm_service: LLM service to register tools with.
         gateway_url: Streamable HTTP endpoint of the MCP gateway, or ``None`` to
             skip MCP tools (e.g. no servers enabled).
         gateway_token: Bearer token for the gateway.
-        device_commands: The user's configured voice shortcuts, exposed as the
+        device_commands: The user's configured local commands, exposed as the
             ``run_device_command`` tool. Empty means the tool is omitted.
+        on_gateway_session_lost: Called when a tool call finds that the gateway
+            has ended the session, so the caller can reconnect and re-register.
 
     Returns:
         Tools schema with standard tools plus the gateway's aggregated tools, and
@@ -222,19 +369,30 @@ async def create_combined_tools(
     mcp_clients: list[MCPClient] = []
 
     if gateway_url and gateway_token:
-        try:
-            mcp_client = MCPClient(
-                server_params=StreamableHttpParameters(
-                    url=gateway_url,
-                    headers={'Authorization': f'Bearer {gateway_token}'},
-                ),
+        for attempt in range(1, GATEWAY_CONNECT_ATTEMPTS + 1):
+            mcp_client = GatewayMCPClient(
+                url=gateway_url,
+                token=gateway_token,
+                on_session_lost=on_gateway_session_lost,
             )
-            await mcp_client.start()
             try:
+                await mcp_client.start()
                 mcp_tools = await mcp_client.register_tools(llm_service)
-            except Exception:
+            except asyncio.CancelledError:
                 await mcp_client.close()
                 raise
+            except Exception:
+                await mcp_client.close()
+                logger.exception(
+                    'Failed to connect to MCP gateway {extra}',
+                    extra={
+                        'attempt': attempt,
+                        'attempts': GATEWAY_CONNECT_ATTEMPTS,
+                    },
+                )
+                if attempt < GATEWAY_CONNECT_ATTEMPTS:
+                    await asyncio.sleep(GATEWAY_CONNECT_RETRY_DELAY_SECONDS)
+                continue
             combined_tools.extend(mcp_tools.standard_tools)
             mcp_clients.append(mcp_client)
             logger.info(
@@ -244,8 +402,7 @@ async def create_combined_tools(
                     'tools': [tool.name for tool in mcp_tools.standard_tools],
                 },
             )
-        except Exception:
-            logger.exception('Failed to connect to MCP gateway')
+            break
 
     return CombinedTools(
         tools_schema=ToolsSchema(standard_tools=combined_tools),

@@ -411,3 +411,185 @@ def test_scan_models_on_missing_directory(
     monkeypatch.setattr(module, 'MODELS_DIR', tmp_path / 'nonexistent')
 
     assert module.scan_models() == []
+
+
+# ---------- bundled default models ----------
+
+
+def _default_triggers(module: Any) -> tuple[Any, ...]:  # noqa: ANN401
+    return module.DEFAULT_MICROWAKEWORD_TRIGGERS
+
+
+def test_default_models_are_installed_from_the_package_and_load(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The real bundled pairs install, load, and match the seeded sensitivities."""
+    module, models_dir = _load(monkeypatch, tmp_path)
+    triggers = _default_triggers(module)
+
+    module.install_default_models(triggers)
+
+    assert module.scan_models() == ['hey_jarvis', 'okay_nabu']
+    for trigger in triggers:
+        assert module.validate_model(models_dir / f'{trigger.value}.json')
+        cutoff = module.probability_cutoff_for(trigger.value)
+        assert trigger.sensitivity == 1 - cutoff
+    # No staging directories left behind.
+    assert all(path.is_file() for path in models_dir.iterdir())
+
+
+def test_default_models_create_a_missing_models_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A fresh install has no models directory yet."""
+    module, models_dir = _load(monkeypatch, tmp_path)
+    models_dir.rmdir()
+
+    module.install_default_models(_default_triggers(module))
+
+    assert module.scan_models() == ['hey_jarvis', 'okay_nabu']
+
+
+def test_default_models_are_promoted_weights_first(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A manifest must never be visible before its weights."""
+    module, models_dir = _load(monkeypatch, tmp_path)
+    promoted: list[str] = []
+    original = Path.replace
+
+    def _replace(self: Path, target: Path) -> Path:
+        promoted.append(Path(target).name)
+        return original(self, target)
+
+    monkeypatch.setattr(Path, 'replace', _replace)
+
+    module.install_default_models(_default_triggers(module)[:1])
+
+    assert promoted == ['hey_jarvis.tflite', 'hey_jarvis.json']
+    assert (models_dir / 'hey_jarvis.json').exists()
+
+
+def test_default_models_do_not_overwrite_an_installed_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A model that's already there, e.g. from the catalog, is left alone."""
+    module, models_dir = _load(monkeypatch, tmp_path)
+    _write_pair(models_dir, 'okay_nabu')
+
+    module.install_default_models(_default_triggers(module))
+
+    assert (models_dir / 'okay_nabu.tflite').read_bytes() == b'x'
+    assert 'hey_jarvis' in module.scan_models()
+
+
+def test_default_models_are_only_installed_for_the_default_triggers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Neither a user's own trigger nor a deleted default brings a model back.
+
+    A user's ``okay_nabu`` trigger was tuned for the catalog's build, so it must
+    not be given the bundled one. Deleting a model drops its triggers, which is
+    the empty case here.
+    """
+    module, _ = _load(monkeypatch, tmp_path)
+    default = _default_triggers(module)[1]
+    own = SimpleNamespace(id='user-trigger', value=default.value)
+
+    module.install_default_models((own,))
+    module.install_default_models(())
+
+    assert module.scan_models() == []
+
+
+def test_default_models_reject_spoofed_value_with_default_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Matching a default trigger id with an unexpected value must be ignored."""
+    module, _ = _load(monkeypatch, tmp_path)
+    default = _default_triggers(module)[0]
+    spoofed = SimpleNamespace(id=default.id, value='../outside')
+
+    module.install_default_models((spoofed,))
+
+    assert module.scan_models() == []
+
+
+def test_set_triggers_waits_for_in_flight_detect_before_closing_models(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """``set_triggers`` must not close a model while ``_detect`` is using it."""
+    import threading
+    import time
+
+    module, _ = _load(monkeypatch, tmp_path)
+    in_detect = threading.Event()
+    allow_finish = threading.Event()
+    closed_during_detect = False
+
+    class _FakeModel:
+        def __init__(self) -> None:
+            self.closed = False
+            self.in_streaming = False
+
+        def process_streaming(self, _frame: object) -> bool:
+            self.in_streaming = True
+            in_detect.set()
+            allow_finish.wait(timeout=5)
+            self.in_streaming = False
+            return True
+
+        def reset(self) -> None:
+            pass
+
+        def close(self) -> None:
+            nonlocal closed_during_detect
+            if self.in_streaming:
+                closed_during_detect = True
+            self.closed = True
+
+    class _FakeFeatures:
+        def process_streaming(self, _chunk: bytes) -> list[bytes]:
+            return [b'frame']
+
+    model = _FakeModel()
+    engine = module.MicroWakeWordEngine.__new__(module.MicroWakeWordEngine)
+    engine._model_lock = threading.Lock()  # noqa: SLF001
+    engine._features = _FakeFeatures()  # noqa: SLF001
+    engine._models = {'hey_jarvis': model}  # noqa: SLF001
+    engine._id_to_trigger = {'hey_jarvis': 't1'}  # noqa: SLF001
+    engine._id_to_sensitivity = {'hey_jarvis': 0.5}  # noqa: SLF001
+    engine._loaded_signature = ('hey_jarvis@0.5',)  # noqa: SLF001
+    engine.triggers = ()
+    engine.decide_running_state = lambda: None
+
+    fired: list[str] = []
+
+    def _run_detect() -> None:
+        fired.extend(engine._detect(b'\x00' * 320))  # noqa: SLF001
+
+    detect_thread = threading.Thread(target=_run_detect)
+    detect_thread.start()
+    assert in_detect.wait(timeout=5)
+
+    reload_thread = threading.Thread(target=engine.set_triggers, args=((),))
+    reload_thread.start()
+    time.sleep(0.05)
+
+    assert not model.closed
+    assert reload_thread.is_alive()
+
+    allow_finish.set()
+    detect_thread.join(timeout=5)
+    reload_thread.join(timeout=5)
+
+    assert not closed_during_detect
+    assert model.closed
+    assert fired == ['t1']

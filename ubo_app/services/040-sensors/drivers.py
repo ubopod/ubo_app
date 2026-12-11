@@ -261,8 +261,9 @@ def poll_entities(sensor: ActiveSensor, *, now: float) -> dict[str, float | None
 
     if all(value is None for value in readings.values()):
         sensor.consecutive_failures += 1
+        exponent = min(sensor.consecutive_failures - 1, 10)
         delay = min(
-            BACKOFF_INITIAL_SECONDS * 2 ** (sensor.consecutive_failures - 1),
+            BACKOFF_INITIAL_SECONDS * (1 << exponent),
             BACKOFF_MAX_SECONDS,
         )
     else:

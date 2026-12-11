@@ -25,6 +25,7 @@ from ubo_app.store.services.tailscale import (
 from ubo_app.utils.apt import is_package_installed
 from ubo_app.utils.async_ import create_task
 from ubo_app.utils.error_handlers import report_service_error
+from ubo_app.utils.process import run_subprocess
 from ubo_app.utils.server import send_command
 
 
@@ -52,19 +53,16 @@ async def _check_status() -> None:
     backend_state: str | None = None
     if is_installed:
         try:
-            process = await asyncio.create_subprocess_exec(
+            returncode, stdout_bytes, _ = await run_subprocess(
                 '/usr/bin/env',
                 'tailscale',
                 'status',
                 '--json',
-                stdout=asyncio.subprocess.PIPE,
+                timeout=5,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await asyncio.wait_for(process.wait(), timeout=5)
-            if process.returncode is None:
-                process.kill()
-            if process.stdout and process.returncode == 0:
-                output = (await process.stdout.read()).decode()
+            if returncode == 0 and stdout_bytes:
+                output = stdout_bytes.decode(errors='replace')
                 if output.strip():
                     backend_state = json.loads(output).get('BackendState')
         except (subprocess.CalledProcessError, TimeoutError, json.JSONDecodeError):
@@ -100,6 +98,22 @@ def install_tailscale() -> None:
     create_task(act())
 
 
+async def ensure_operator() -> bool:
+    """Re-grant the `ubo` user control of tailscaled, via the system manager.
+
+    `tailscale logout` deletes the profile that holds the operator, after which
+    an unprivileged `tailscale up` is refused. Returns whether it was granted.
+    """
+    result = await send_command('tailscale', 'set-operator', has_output=True)
+    if result != 'operator-set':
+        logger.warning(
+            'Tailscale: Failed to set operator',
+            extra={'result': result},
+        )
+        return False
+    return True
+
+
 def uninstall_tailscale() -> None:
     store.dispatch(TailscaleSetPendingAction())
 
@@ -116,16 +130,17 @@ def uninstall_tailscale() -> None:
 def _run_tailscale(*args: str, failure_message: str) -> None:
     async def act() -> None:
         try:
-            process = await asyncio.create_subprocess_exec(
+            await run_subprocess(
                 '/usr/bin/env',
                 'tailscale',
                 *args,
+                timeout=15,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
+                check=True,
             )
-            await process.wait()
             await check_status()
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, TimeoutError):
             _notify_failure(failure_message)
             raise
 

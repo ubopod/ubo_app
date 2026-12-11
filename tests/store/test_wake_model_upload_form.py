@@ -16,18 +16,21 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from ubo_app.store.input.types import InputFieldType
 from ubo_app.store.services.speech_recognition import (
+    WakeMode,
     WakeWordEngineName,
     WakeWordModelStatus,
+    WakeWordTrigger,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from types import ModuleType
 
 SERVICE_DIR = (
@@ -272,13 +275,144 @@ def test_a_successful_upload_reports_the_pool_and_marks_models_available(
     assert getattr(statuses[0], 'engine_name', None) == MICRO
 
 
-def test_an_engine_without_a_model_pool_opens_no_form(
+def test_new_trigger_uses_the_installed_models_cutoff(
     menu: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Vosk matches spoken phrases; a remote dispatch must not open the form."""
-    calls = _arrange(menu, monkeypatch, _micro_form_data())
+    """The bundled ``okay_nabu`` isn't the catalog's build, so its manifest wins."""
+    monkeypatch.setattr(menu, 'micro_probability_cutoff_for', lambda _id: 0.97)
+    assert menu._default_sensitivity(MICRO, 'okay_nabu') == 1 - 0.97  # noqa: SLF001
 
-    asyncio.run(menu._upload_model_form(WakeWordEngineName.VOSK))  # noqa: SLF001
+    # Nothing installed: fall back to the catalog's value.
+    monkeypatch.setattr(menu, 'micro_probability_cutoff_for', lambda _id: None)
+    assert menu._default_sensitivity(MICRO, 'okay_nabu') == 1 - 0.85  # noqa: SLF001
 
-    assert calls['prompt'] == []
+
+@pytest.mark.parametrize('engine', [MICRO, OWW])
+def test_editing_a_trigger_opens_its_own_engines_form(
+    menu: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: WakeWordEngineName,
+) -> None:
+    """Editing a microWakeWord trigger must not open the OpenWakeWord form."""
+    trigger = WakeWordTrigger(
+        id='t1',
+        label='My Word',
+        mode=WakeMode.QUICK_CHAT,
+        value='my_word',
+    )
+    handlers: dict[str, Callable[[str], None]] = {}
+    opened: list[tuple[object, ...]] = []
+
+    def _register_action(
+        action_id: str,
+        handler: Callable[[str], None],
+        **_kwargs: object,
+    ) -> None:
+        handlers[action_id] = handler
+
+    async def _form(
+        form_engine: WakeWordEngineName,
+        mode: WakeMode,
+        replace_target: WakeWordTrigger | None,
+    ) -> None:
+        opened.append((form_engine, mode, replace_target))
+
+    monkeypatch.setattr(menu, 'register_action', _register_action)
+    monkeypatch.setattr(menu, 'create_task', asyncio.run)
+    monkeypatch.setattr(menu, '_read_speech_recognition_state', lambda: None)
+    monkeypatch.setattr(menu, 'trigger_by_id', lambda *_args: trigger)
+    monkeypatch.setattr(menu, '_model_engine_value_form', _form)
+    monkeypatch.setattr(
+        menu.store,
+        'autorun',
+        lambda _selector: lambda _func: SimpleNamespace(unsubscribe=lambda: None),
+    )
+
+    menu.register_wake_handlers(SimpleNamespace())
+    edit = next(
+        handler
+        for action_id, handler in handlers.items()
+        if action_id.startswith('speech-recognition:edit-trigger:')
+    )
+    edit(f'speech-recognition:edit-trigger:{engine.value}:quick_chat:t1')
+
+    assert opened == [(engine, WakeMode.QUICK_CHAT, trigger)]
+
+
+def test_source_options_default_to_microwakeword_first(menu: ModuleType) -> None:
+    """Default engine microWakeWord comes first in Trigger Source."""
+    from ubo_app.store.services.speech_recognition import (
+        SpeechRecognitionState,
+        WakeWordEngineConfig,
+        WakeWordModelStatusEntry,
+    )
+
+    state = SpeechRecognitionState(
+        wake_engines=(
+            WakeWordEngineConfig(engine=OWW, enabled=False, triggers=()),
+            WakeWordEngineConfig(engine=MICRO, enabled=True, triggers=()),
+        ),
+        wake_word_models_status=(
+            WakeWordModelStatusEntry(
+                engine=MICRO,
+                status=WakeWordModelStatus.AVAILABLE,
+            ),
+        ),
+        microwakeword_models=('okay_nabu',),
+    )
+
+    options = menu._source_options(state, [])  # noqa: SLF001
+
+    assert options[0] == 'microWakeWord'
+    assert options[1] == 'OpenWakeWord (disabled)'
+
+
+def test_end_phrases_form_rejects_spoken_wake_trigger_label(
+    menu: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Conversation end phrases collide with a trigger's spoken label, not just stem."""
+    from ubo_app.store.services.notifications import NotificationsAddAction
+    from ubo_app.store.services.speech_recognition import (
+        SpeechRecognitionSetConversationEndPhrasesAction,
+        SpeechRecognitionState,
+        WakeWordEngineConfig,
+    )
+
+    state = SpeechRecognitionState(
+        wake_engines=(
+            WakeWordEngineConfig(
+                engine=OWW,
+                enabled=True,
+                triggers=(
+                    WakeWordTrigger(
+                        id='oww-conv',
+                        label='Hey Jarvis',
+                        mode=WakeMode.CONVERSATION,
+                        value='hey_jarvis_v0.1',
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    async def _ubo_input(*, prompt: str, descriptions: list[Any]) -> tuple[None, Any]:
+        del prompt, descriptions
+        return (None, _Result({'phrases': 'hey jarvis'}))
+
+    monkeypatch.setattr(menu, 'ubo_input', _ubo_input)
+    monkeypatch.setattr(menu, '_read_speech_recognition_state', lambda: state)
+
+    engines_manager = SimpleNamespace(vosk_model=lambda: None)
+    asyncio.run(menu._end_phrases_form(engines_manager))  # noqa: SLF001
+
+    assert not any(
+        isinstance(action, SpeechRecognitionSetConversationEndPhrasesAction)
+        for action in _DISPATCHED
+    )
+    rejected = [
+        action for action in _DISPATCHED if isinstance(action, NotificationsAddAction)
+    ]
+    assert len(rejected) == 1
+    assert 'already used by a wake phrase' in rejected[0].notification.content

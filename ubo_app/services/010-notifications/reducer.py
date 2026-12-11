@@ -131,7 +131,12 @@ def reducer(
                         else []
                     ),
                     *(
-                        [AudioPlayChimeAction(name=action.notification.chime)]
+                        [
+                            AudioPlayChimeAction(
+                                name=action.notification.chime,
+                                importance=action.notification.importance,
+                            ),
+                        ]
                         if action.notification.chime
                         else []
                     ),
@@ -155,7 +160,7 @@ def reducer(
             new_notifications = [
                 notification
                 for notification in state.notifications
-                if notification is not action.notification
+                if notification.id != action.notification.id
             ]
             return CompleteReducerResult(
                 state=replace(

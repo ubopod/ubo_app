@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ParamSpec
 
 from audio_manager import AudioManager
-from output_manager import apply_output, watch_lineout_jack
+from output_manager import apply_output_with_retry, watch_lineout_jack
 from output_menu import register_output_menu
 
 from ubo_app.colors import DANGER_COLOR, SUCCESS_COLOR, WARNING_COLOR
@@ -127,24 +127,33 @@ def _init_output_routing() -> Subscriptions:
     ``AudioManager`` — in particular it does not have to wait for the ALSA card
     index, and can be wired up before the card is found.
     """
-    register_persistent_store(
-        'audio_state:selected_output',
-        lambda state: state.audio.selected_output,
-    )
-    register_persistent_store(
-        'audio_state:output_volumes',
-        lambda state: state.audio.output_volumes,
-    )
-    register_persistent_store(
-        'audio_state:is_lineout_auto_switch_enabled',
-        lambda state: state.audio.is_lineout_auto_switch_enabled,
-    )
+    persistent_subscriptions = [
+        register_persistent_store(
+            'audio_state:selected_output',
+            lambda state: state.audio.selected_output,
+        ),
+        register_persistent_store(
+            'audio_state:output_volumes',
+            lambda state: state.audio.output_volumes,
+        ),
+        register_persistent_store(
+            'audio_state:is_lineout_auto_switch_enabled',
+            lambda state: state.audio.is_lineout_auto_switch_enabled,
+        ),
+    ]
+
+    def no_pending_retry() -> None:
+        pass
+
+    cancel_pending_retry: Callable[[], None] = no_pending_retry
 
     @store.autorun(lambda state: state.audio.selected_output)
     def apply_selected_output(output: AudioOutput) -> None:
         # Fires once at registration too, which re-asserts the persisted choice
         # over whatever port PipeWire restored on its own at boot.
-        apply_output(output)
+        nonlocal cancel_pending_retry
+        cancel_pending_retry()
+        cancel_pending_retry = apply_output_with_retry(output)
 
     stop_watching_lineout_jack = watch_lineout_jack(
         lambda is_inserted: store.dispatch(
@@ -153,7 +162,9 @@ def _init_output_routing() -> Subscriptions:
     )
 
     return [
+        *persistent_subscriptions,
         apply_selected_output.unsubscribe,
+        lambda: cancel_pending_retry(),
         stop_watching_lineout_jack,
         register_output_menu(),
     ]
@@ -176,6 +187,14 @@ def init_service() -> Subscriptions:
     unregister_recording = register_status_bar_dependency(
         'audio:recording',
         lambda s: s.audio.is_recording,
+    )
+    unregister_sound_level = register_status_bar_dependency(
+        'audio:notification_sound_level',
+        lambda s: s.audio.notification_sound_level,
+    )
+    unregister_selected_output = register_status_bar_dependency(
+        'audio:selected_output',
+        lambda s: s.audio.selected_output,
     )
 
     # Register home view data provider for decoupled view computation
@@ -254,22 +273,28 @@ def init_service() -> Subscriptions:
                 event.sample,
             )
 
-    register_persistent_store(
-        'audio_state:playback_volume',
-        lambda state: state.audio.playback_volume,
-    )
-    register_persistent_store(
-        'audio_state:is_playback_mute',
-        lambda state: state.audio.is_playback_mute,
-    )
-    register_persistent_store(
-        'audio_state:capture_volume',
-        lambda state: state.audio.capture_volume,
-    )
-    register_persistent_store(
-        'audio_state:is_capture_mute',
-        lambda state: state.audio.is_capture_mute,
-    )
+    persistent_subscriptions = [
+        register_persistent_store(
+            'audio_state:playback_volume',
+            lambda state: state.audio.playback_volume,
+        ),
+        register_persistent_store(
+            'audio_state:is_playback_mute',
+            lambda state: state.audio.is_playback_mute,
+        ),
+        register_persistent_store(
+            'audio_state:capture_volume',
+            lambda state: state.audio.capture_volume,
+        ),
+        register_persistent_store(
+            'audio_state:is_capture_mute',
+            lambda state: state.audio.is_capture_mute,
+        ),
+        register_persistent_store(
+            'audio_state:notification_sound_level',
+            lambda state: state.audio.notification_sound_level,
+        ),
+    ]
 
     output_subscriptions = _init_output_routing()
 
@@ -284,6 +309,7 @@ def init_service() -> Subscriptions:
 
     return [
         audio_manager.close,
+        *persistent_subscriptions,
         *output_subscriptions,
         store.subscribe_event(AudioInstallDriverEvent, _install_driver),
         store.subscribe_event(AudioPlayChimeEvent, play_chime),
@@ -292,5 +318,7 @@ def init_service() -> Subscriptions:
         store.subscribe_event(AudioStopPlaybackEvent, stop_playback),
         unregister_volume,
         unregister_recording,
+        unregister_sound_level,
+        unregister_selected_output,
         unregister_volume_data,
     ]

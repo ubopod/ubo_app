@@ -52,6 +52,11 @@ def attach_whisker_observer(task: SupportsWhiskerObserver) -> BaseWorker | None:
         return None
 
     try:
+        from pipecat.frames.frames import (
+            BotSpeakingFrame,
+            InputAudioRawFrame,
+            UserSpeakingFrame,
+        )
         from pipecat_whisker import WhiskerFile, WhiskerObserver, WhiskerServer
 
         # Whisker 2.0 takes the worker plus an explicit sink. A bare file
@@ -59,7 +64,15 @@ def attach_whisker_observer(task: SupportsWhiskerObserver) -> BaseWorker | None:
         # the WS server (which also records to file) when no file is given.
         file_name = os.environ.get(WHISKER_FILE_ENV) or None
         sink = WhiskerFile(file_name) if file_name else WhiskerServer()
-        observer = WhiskerObserver(cast('PipelineWorker', task), sink)
+        # Whisker's default exclusions drop ``OutputAudioRawFrame`` and so
+        # every ``TTSAudioRawFrame``: TTS chunk timing — the thing needed to
+        # debug choppy playback — would be invisible. Audio payloads serialize
+        # as ``<type: bytes>``, so keeping output audio frames is cheap.
+        observer = WhiskerObserver(
+            cast('PipelineWorker', task),
+            sink,
+            exclude_frames=(InputAudioRawFrame, UserSpeakingFrame, BotSpeakingFrame),
+        )
         task.add_observer(observer)
     except Exception as exception:  # noqa: BLE001
         logger.warning(

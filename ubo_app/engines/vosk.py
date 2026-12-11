@@ -33,10 +33,6 @@ from ubo_app.store.services.notifications import (
     NotificationDisplayType,
     NotificationsAddAction,
 )
-from ubo_app.store.services.speech_recognition import (
-    WakeEngineSetEnabledAction,
-    WakeWordEngineName,
-)
 from ubo_app.store.services.speech_synthesis import ReadableInformation
 from ubo_app.utils.async_ import create_task
 from ubo_app.utils.download import download_file
@@ -203,15 +199,7 @@ the screen.""",
                 await process.wait()
 
                 await self.refresh_downloaded_models()
-                store.dispatch(
-                    # Re-enable Vosk wake/command detection now that its model is
-                    # available (it may have been disabled while missing).
-                    WakeEngineSetEnabledAction(
-                        engine=WakeWordEngineName.VOSK,
-                        enabled=True,
-                    ),
-                    AssistantUpdateProvidersAction(),
-                )
+                store.dispatch(AssistantUpdateProvidersAction())
                 decide = getattr(self, 'decide_running_state', None)
                 if decide is not None:
                     decide()

@@ -99,8 +99,9 @@ def test_no_command_entity_is_ever_retained() -> None:
 def test_colour_gets_no_entity() -> None:
     """Three channels need a `light`, whose payload shape is HA's, not raw RGB.
 
-    A real light would also have to report state back, and `RgbRingState` holds
-    only `is_busy`. Colour stays an automation-driven topic instead.
+    A real light would also have to report colour state back, which
+    `RgbRingState` does not track. Colour stays an automation-driven topic
+    instead.
     """
     assert 'cmd_ring_color' not in _rendered()
 

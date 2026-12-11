@@ -210,6 +210,13 @@ def translate_status_bar(sb: object) -> bridge.StatusBar:
             )
             for i in _items(getattr(sb, 'icons', None))
         ],
+        header_icons=[
+            bridge.StatusIcon(
+                symbol=_icon(getattr(i, 'symbol', None)) or '',
+                color=_color(getattr(i, 'color', None)),
+            )
+            for i in _items(getattr(sb, 'header_icons', None))
+        ],
     )
 
 

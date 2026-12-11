@@ -9,6 +9,7 @@ phrase + immediate audio context can be reviewed offline.
 from __future__ import annotations
 
 import re
+import threading
 import wave
 from collections import deque
 from datetime import UTC, datetime
@@ -43,31 +44,34 @@ class MicBuffer:
         self._duration = duration_seconds
         self._output_dir = output_dir
         self._buffer: deque[tuple[float, AudioSample]] = deque()
+        self._lock = threading.Lock()
 
     def add(self, timestamp: float, sample: AudioSample) -> None:
         """Append a new sample and prune entries older than the window."""
-        self._buffer.append((timestamp, sample))
-        cutoff = timestamp - self._duration
-        while self._buffer and self._buffer[0][0] < cutoff:
-            self._buffer.popleft()
+        with self._lock:
+            self._buffer.append((timestamp, sample))
+            cutoff = timestamp - self._duration
+            while self._buffer and self._buffer[0][0] < cutoff:
+                self._buffer.popleft()
 
     def dump(self, phrase: str) -> Path | None:
         """Write the current buffer to a WAV file. Returns the written path."""
-        if not self._buffer:
+        with self._lock:
+            entries = list(self._buffer)
+        if not entries:
             logger.debug(
                 'MicBuffer.dump skipped: buffer is empty',
                 extra={'phrase': phrase},
             )
             return None
 
-        entries = list(self._buffer)
         first_sample = entries[0][1]
 
-        self._output_dir.mkdir(parents=True, exist_ok=True)
         timestamp = datetime.now(tz=UTC).strftime('%Y-%m-%dT%H%M%S')
         path = self._output_dir / f'{_slugify(phrase)}_{timestamp}.wav'
 
         try:
+            self._output_dir.mkdir(parents=True, exist_ok=True)
             with wave.open(str(path), 'wb') as wf:
                 wf.setnchannels(first_sample.channels)
                 wf.setsampwidth(first_sample.width)

@@ -15,15 +15,18 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 keywords = ['ubo', 'ubo-pod', 'ubo-service', 'pipecat', 'assistant']
 dependencies = [
-  "pipecat-ai[google,openai,grok,fal,silero,elevenlabs,mcp,deepgram,cerebras,assemblyai,rime,anthropic,mistral,kokoro,moonshine]==1.4.0",
+  "pipecat-ai[google,openai,grok,fal,silero,elevenlabs,mcp,deepgram,cerebras,assemblyai,rime,anthropic,mistral,kokoro,moonshine]==1.17.0",
   "pipecat-ai-whisker==2.0.0",
-  "platformdirs==4.3.8",
-  "python-fake==0.2.0",
-  "ubo-app-raw-bindings==2.1.0",
+  # openai 3 checks TLS against the OS trust store and uses httpx2; stay on <3
+  # (currently 1.x in uv.lock) until 3.x is tested on the device.
+  "openai<3",
+  "platformdirs>=4.3.8",
+  "python-fake>=0.2.0",
+  "ubo-app-raw-bindings",
   "vosk==0.3.44",
   # Imported directly by error_notification to classify websocket close codes;
   # otherwise only a transitive dependency of pipecat-ai.
-  "websockets==13.1",
+  "websockets>=13.1",
   # RPi dependencies
   "piper-tts==1.7.0",
 ]
@@ -109,6 +112,8 @@ builtins-ignorelist = ["id"]
 "tests/test_provider_*.py" = ["S101", "PLR2004"]
 "tests/test_request_orchestration.py" = ["S101", "PLR2004"]
 "tests/test_image_generator.py" = ["S101"]
+"tests/test_mcp_gateway_tools.py" = ["S101"]
+"tests/test_request_tools.py" = ["S101"]
 
 [tool.ruff.lint.flake8-quotes]
 docstring-quotes = "double"

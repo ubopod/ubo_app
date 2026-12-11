@@ -46,6 +46,9 @@ STATUS_ICON_FALLBACK: dict[str, str] = {
     "󰋼": "!",  # Info/notification
     "": "!",  # Warning
     "󰍜": "=",  # Menu
+    # Notification sound level (header icons, shown beside [REC]/[MIC])
+    "󰂠": "[QUIET]",  # Important only
+    "󰂛": "[SILENT]",  # Silent
 }
 
 
@@ -139,7 +142,13 @@ class HeaderBar(Static):
         """Create header content."""
         with Horizontal(classes="header-content"):
             yield Label("Ubo", classes="title", id="header-title")
-            yield Label("", classes="indicators", id="header-indicators")
+            # Plain text: "[REC]", "[MIC]" etc. would be eaten as markup.
+            yield Label(
+                "",
+                classes="indicators",
+                id="header-indicators",
+                markup=False,
+            )
 
     def update_data(self, data: Any) -> None:
         """Update header with new status bar data."""
@@ -152,6 +161,12 @@ class HeaderBar(Static):
                 indicators.append("[PLAY]")
             if getattr(data, "is_recording_audio", False):
                 indicators.append("[MIC]")
+            header_icons = getattr(data, "header_icons", None)
+            indicators.extend(
+                converted
+                for icon in getattr(header_icons, "items", None) or []
+                if (converted := convert_status_icon(getattr(icon, "symbol", "")))
+            )
 
             try:
                 ind_label = self.query_one("#header-indicators", Label)

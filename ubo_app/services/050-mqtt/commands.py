@@ -11,9 +11,9 @@ publishes a bare number, a `button` publishes its `payload_press`, and the
 own parser rather than everything sharing one JSON decoder.
 
 Nothing here runs unless `state.mqtt.allow_remote_control` is on. That switch is
-a user control, not an authentication boundary: the bundled broker is anonymous
-and reachable by every container on `ubo_net`, and a LAN broker is only as
-trustworthy as its own auth.
+a user control, not an authentication boundary: the bundled broker's credential
+is shared with Home Assistant and any client the user gives it to, and a LAN
+broker is only as trustworthy as its own auth.
 """
 
 from __future__ import annotations
@@ -25,12 +25,14 @@ import re
 import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple
+from uuid import uuid4
 
 from constants import (
     IR_SEND_MIN_INTERVAL,
     MAX_COMMAND_PAYLOAD,
     MAX_NOTIFICATION_ICON,
     MAX_NOTIFICATION_MESSAGE,
+    MAX_NOTIFICATION_TAG,
     MAX_NOTIFICATION_TITLE,
     MAX_SPEAK_TEXT,
     NOTIFY_RATE_BURST,
@@ -46,6 +48,7 @@ from ubo_app.store.services.audio import AudioPlayChimeAction
 from ubo_app.store.services.infrared import InfraredSendCodeAction
 from ubo_app.store.services.notifications import (
     Chime,
+    Importance,
     Notification,
     NotificationDisplayType,
     NotificationsAddAction,
@@ -66,7 +69,7 @@ if TYPE_CHECKING:
     from ubo_app.store.main import UboAction
     from ubo_app.store.services.infrared import InfraredState
 
-NOTIFICATION_ID = 'mqtt:notify'
+NOTIFICATION_ID_PREFIX = 'mqtt:notify:'
 RGB_MAX = 255
 DEFAULT_NOTIFICATION_COLOR = '#ffffff'
 _COLOR_PATTERN = re.compile(r'#[0-9a-fA-F]{6}')
@@ -74,7 +77,7 @@ _COLOR_PATTERN = re.compile(r'#[0-9a-fA-F]{6}')
 # Exactly what a rich notification may set. Anything else is refused rather
 # than ignored — `Notification.actions` in particular must stay unreachable.
 _NOTIFY_RICH_FIELDS = frozenset(
-    {'title', 'message', 'chime', 'display_type', 'blink', 'color', 'icon'},
+    {'title', 'message', 'tag', 'chime', 'display_type', 'blink', 'color', 'icon'},
 )
 
 # The delayed ring flush lives here. Closed by `init_service`'s subscriptions.
@@ -91,6 +94,17 @@ class Command(NamedTuple):
     name: str
     label: str
     parse: Callable[[str], UboAction]
+
+
+def _notification_id(tag: str | None = None) -> str:
+    """Build a notification id scoped to the MQTT namespace.
+
+    Always prefixed with `NOTIFICATION_ID_PREFIX` so a remote caller can never
+    collide with or overwrite a pod system notification. When no `tag` is
+    supplied, each notification gets a fresh UUID so unread alerts do not
+    silently replace one another.
+    """
+    return f'{NOTIFICATION_ID_PREFIX}{tag or uuid4().hex}'
 
 
 def _parse_notify(payload: str) -> UboAction:
@@ -111,7 +125,7 @@ def _parse_notify(payload: str) -> UboAction:
         # fired when the user presses a button — constructing it here makes that
         # unreachable rather than merely discouraged.
         notification=Notification(
-            id=NOTIFICATION_ID,
+            id=_notification_id(),
             title='Home Assistant',
             content=message[:MAX_NOTIFICATION_MESSAGE],
             display_type=NotificationDisplayType.FLASH,
@@ -125,6 +139,17 @@ def _bounded_text(raw: object, key: str, limit: int) -> str:
         msg = f'{key} must be a string'
         raise CommandError(msg)
     return raw.strip()[:limit]
+
+
+def _parse_tag(data: dict[str, object]) -> str | None:
+    """Read an optional non-empty notification tag."""
+    if 'tag' not in data:
+        return None
+    tag = _bounded_text(data.get('tag'), 'tag', MAX_NOTIFICATION_TAG)
+    if not tag:
+        msg = 'tag must not be empty'
+        raise CommandError(msg)
+    return tag
 
 
 def _parse_notify_rich(payload: str) -> UboAction:
@@ -179,7 +204,7 @@ def _parse_notify_rich(payload: str) -> UboAction:
         raise CommandError(msg)
 
     notification = Notification(
-        id=NOTIFICATION_ID,
+        id=_notification_id(_parse_tag(data)),
         title=_bounded_text(
             data.get('title', 'Home Assistant'),
             'title',
@@ -236,7 +261,9 @@ def _parse_chime(payload: str) -> UboAction:
     if name not in tuple(Chime):
         msg = f'unknown chime {name!r}'
         raise CommandError(msg)
-    return AudioPlayChimeAction(name=name)
+    # Subject to the notification sound level like a notification is: it
+    # still plays in "Important only", and is muted in "Silent".
+    return AudioPlayChimeAction(name=name, importance=Importance.HIGH)
 
 
 def _parse_brightness(payload: str) -> UboAction:
@@ -359,9 +386,11 @@ _last_chime = 0.0
 _last_ring = 0.0
 _last_ir_send = 0.0
 _last_speak = 0.0
-# The newest ring action seen inside the current interval, and the timer that
-# will flush it. See `_coalesce_ring`.
-_pending_ring: UboAction | None = None
+# The newest pending action per `ring.*` command inside the current interval,
+# and the timer that will flush them. Keyed by command name so distinct
+# commands (`ring.brightness` + `ring.color`, or `ring.color` + `ring.off`) do
+# not clobber each other; see `_coalesce_ring`.
+_pending_ring: dict[str, UboAction] = {}
 _ring_flush: asyncio.Task[None] | None = None
 
 
@@ -383,18 +412,22 @@ def _allow_notification(now: float) -> bool:
     return True
 
 
-def _coalesce_ring(action: UboAction, now: float) -> None:
+def _coalesce_ring(name: str, action: UboAction, now: float) -> None:
     """Rate-limit ring updates *without* losing the value that matters.
 
     Dragging a Home Assistant slider produces a burst, and the last value is the
     one the user meant. A plain throttle would drop exactly that one and leave
-    the ring on an intermediate colour, so instead the newest action is held and
-    flushed on a trailing timer: at most one dispatch per interval, and the final
-    value always lands.
+    the ring on an intermediate colour, so instead the newest action per
+    command name is held and flushed on a trailing timer: at most one flush per
+    interval, distinct `ring.*` commands do not clobber each other, and the
+    final values always land in most-recent order.
     """
-    global _pending_ring, _ring_flush  # noqa: PLW0603
+    global _ring_flush  # noqa: PLW0603
 
-    _pending_ring = action
+    # Re-insert so updating an existing command moves it to the end, preserving
+    # chronological order across commands (e.g. `ring.color` after `ring.off`).
+    _pending_ring.pop(name, None)
+    _pending_ring[name] = action
     if now - _last_ring >= RING_COALESCE_INTERVAL:
         _flush_ring()
         return
@@ -410,21 +443,23 @@ def _coalesce_ring(action: UboAction, now: float) -> None:
 
 
 def _flush_ring() -> None:
-    """Dispatch whatever ring action is pending, if any.
+    """Dispatch whatever ring actions are pending, if any.
 
     Consent is re-checked here, not just at the door: the flush runs on a
     detached timer, so the user can switch Home Assistant control off in the
     gap between a command arriving and its trailing flush firing.
     """
-    global _last_ring, _pending_ring  # noqa: PLW0603
-    if _pending_ring is None:
+    global _last_ring  # noqa: PLW0603
+    if not _pending_ring:
         return
-    action, _pending_ring = _pending_ring, None
+    pending = list(_pending_ring.values())
+    _pending_ring.clear()
     _last_ring = time.monotonic()
     if not _remote_control_allowed():
-        logger.debug('MQTT: dropping a pending ring update, control was disabled')
+        logger.debug('MQTT: dropping pending ring updates, control was disabled')
         return
-    store.dispatch(action)
+    for action in pending:
+        store.dispatch(action)
 
 
 async def _flush_ring_later(delay: float) -> None:
@@ -482,16 +517,29 @@ def _is_allowed(name: str, now: float) -> bool:
 def reset_rate_limits() -> None:
     """Forget every rate-limit window and drop any pending flush. For tests."""
     global _last_chime, _last_ir_send, _last_ring, _last_speak  # noqa: PLW0603
-    global _pending_ring, _ring_flush  # noqa: PLW0603
+    global _ring_flush  # noqa: PLW0603
     _recent_notifications.clear()
     _last_chime = 0.0
     _last_ir_send = 0.0
     _last_ring = 0.0
     _last_speak = 0.0
-    _pending_ring = None
+    _pending_ring.clear()
     if _ring_flush is not None and not _ring_flush.done():
         _ring_flush.cancel()
     _ring_flush = None
+
+
+def reset_scope() -> TaskScope:
+    """Create a fresh command task scope for a (re)starting service.
+
+    `TaskScope.aclose` latches the scope closed, and the service loader may
+    hand a restarted service this same module object — matching how
+    `040-sensors` recreates its `BlockingWorker` on `init_service`.
+    """
+    global SCOPE  # noqa: PLW0603
+    reset_rate_limits()
+    SCOPE = TaskScope('mqtt:commands')
+    return SCOPE
 
 
 @store.with_state(lambda state: state.mqtt.allow_remote_control)
@@ -527,7 +575,7 @@ def dispatch(
         action = command.parse(text)
         logger.debug('MQTT: running a command', extra={'command': name})
         if name.startswith('ring.'):
-            _coalesce_ring(action, time.monotonic())
+            _coalesce_ring(name, action, time.monotonic())
         else:
             store.dispatch(action)
     except CommandError as exception:

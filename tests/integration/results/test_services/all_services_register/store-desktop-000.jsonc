@@ -6,6 +6,7 @@
     "active_policy": null,
     "active_source": null,
     "active_system_prompt": "",
+    "custom_llm_models": [],
     "elevenlabs_available_voices": [],
     "elevenlabs_voices": [],
     "generic_llm_providers": [],
@@ -58,7 +59,7 @@
           "_type": "AssistantTriggerPolicy",
           "completion_mode": "silence",
           "end_of_turn_phrases": [],
-          "silence_timeout_seconds": 2.0
+          "silence_timeout_seconds": 1.0
         }
       },
       {
@@ -130,7 +131,7 @@
     "selected_kokoro_voice": "af_heart",
     "selected_llm": "ollama",
     "selected_models": {
-      "anthropic": "claude-sonnet-4-5",
+      "anthropic": "claude-sonnet-5-5",
       "cerebras": "qwen-3-235b-a22b-instruct-2507",
       "deepseek": "deepseek-chat",
       "generic_llm": "gpt-4.1",
@@ -170,6 +171,7 @@
     "is_playback_mute": false,
     "is_recording": false,
     "is_remote_capture_active": false,
+    "notification_sound_level": "all",
     "output_volumes": [],
     "playback_volume": 0.15,
     "recording": null,
@@ -1043,12 +1045,12 @@
         "action_id": null,
         "app_category": null,
         "background_color": null,
-        "category": "Accessibility",
+        "category": "Assistant",
         "color": null,
         "icon": "󰍮",
         "key": "speech_recognition:",
-        "label": "Voice Shortcuts",
-        "priority": 30
+        "label": "Local Commands",
+        "priority": 60
       },
       "speech_recognition:wake_up": {
         "_type": "RegisteredAppEntry",
@@ -1145,7 +1147,7 @@
       "mqtt:": -1,
       "rpi_connect:": null,
       "sensors:": 1,
-      "speech_recognition:": 30,
+      "speech_recognition:": 60,
       "speech_recognition:wake_up": 100,
       "speech_synthesis:": 10,
       "ssh:": 1,
@@ -1164,6 +1166,7 @@
     "status_bar": {
       "_type": "StatusBarData",
       "clock": "00:00",
+      "header_icons": [],
       "icons": [
         {
           "_type": "StatusIconData",
@@ -1233,7 +1236,11 @@
   },
   "rgb_ring": {
     "_type": "RgbRingState",
-    "is_busy": false
+    "ambient_lux": null,
+    "brightness_mode": "default",
+    "is_busy": false,
+    "is_lit": null,
+    "manual_brightness": 1.0
   },
   "rpi_connect": {
     "_type": "RPiConnectState",
@@ -1556,22 +1563,6 @@
       "items": [
         {
           "_type": "SpeechRecognitionCommandDescriptor",
-          "id": "default:assistant-on",
-          "label": "Turn on Assistant",
-          "sample_phrases": [
-            "Turn on Assistant"
-          ]
-        },
-        {
-          "_type": "SpeechRecognitionCommandDescriptor",
-          "id": "default:assistant-off",
-          "label": "Turn off Assistant",
-          "sample_phrases": [
-            "Turn off Assistant"
-          ]
-        },
-        {
-          "_type": "SpeechRecognitionCommandDescriptor",
           "id": "default:wifi-camera",
           "label": "WiFi Setup via Camera",
           "sample_phrases": [
@@ -1788,35 +1779,11 @@
       "i'm done talking"
     ],
     "enabled_wake_modes": [
-      "intents",
       "quick_chat",
       "conversation",
-      "stop_talking",
-      "home_assistant"
+      "stop_talking"
     ],
     "intents": [
-      {
-        "_type": "SpeechRecognitionIntent",
-        "action_keys": [
-          "speech:assistant-on"
-        ],
-        "id": "default:assistant-on",
-        "label": "Turn on Assistant",
-        "phrases": [
-          "Turn on Assistant"
-        ]
-      },
-      {
-        "_type": "SpeechRecognitionIntent",
-        "action_keys": [
-          "speech:assistant-off"
-        ],
-        "id": "default:assistant-off",
-        "label": "Turn off Assistant",
-        "phrases": [
-          "Turn off Assistant"
-        ]
-      },
       {
         "_type": "SpeechRecognitionIntent",
         "action_keys": [
@@ -2111,8 +2078,6 @@
     "microwakeword_models": [],
     "openwakeword_models": [],
     "seeded_default_ids": [
-      "default:assistant-on",
-      "default:assistant-off",
       "default:wifi-camera",
       "default:wifi-web",
       "default:light-strip-toggle",
@@ -2140,12 +2105,6 @@
     ],
     "status": "idle",
     "wake_engines": [
-      {
-        "_type": "WakeWordEngineConfig",
-        "enabled": true,
-        "engine": "vosk",
-        "triggers": []
-      },
       {
         "_type": "WakeWordEngineConfig",
         "enabled": false,

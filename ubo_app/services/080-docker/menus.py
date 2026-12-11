@@ -492,11 +492,11 @@ def _update_docker_image_menu(  # noqa: C901, PLR0912, PLR0915
         messages = {
             DockerItemStatus.NOT_AVAILABLE: 'Need to fetch images',
             DockerItemStatus.FETCHING: 'Images are being fetched',
-            DockerItemStatus.AVAILABLE: 'Images are ready but composition is not '
+            DockerItemStatus.AVAILABLE: 'Images are ready but application is not '
             'running',
-            DockerItemStatus.CREATED: 'Composition is created but not running',
+            DockerItemStatus.CREATED: 'Application is created but not running',
             DockerItemStatus.STARTING: 'Application is starting...',
-            DockerItemStatus.RUNNING: 'Composition is running',
+            DockerItemStatus.RUNNING: 'Application is running',
             DockerItemStatus.ERROR: 'Something went wrong — open Logs for details',
             DockerItemStatus.PROCESSING: 'Waiting...',
         }

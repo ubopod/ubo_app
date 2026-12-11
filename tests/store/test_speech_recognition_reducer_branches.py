@@ -98,16 +98,6 @@ def test_wake_word_models_status_recorded(reducer: Callable[..., Any]) -> None:
     )
 
 
-def test_available_models_ignored_for_non_openwakeword(
-    reducer: Callable[..., Any],
-) -> None:
-    """Available-model lists only apply to OpenWakeWord; others are no-ops."""
-    action = reducer.__globals__['WakeWordSetAvailableModelsAction']
-    engine = reducer.__globals__['WakeWordEngineName']
-    state = _state(reducer)
-    assert reducer(state, action(engine=engine.VOSK, models=('a',))) is state
-
-
 def test_available_models_stored_for_openwakeword(
     reducer: Callable[..., Any],
 ) -> None:
@@ -146,24 +136,6 @@ def test_report_speech_returns_to_idle(reducer: Callable[..., Any]) -> None:
     )
     idle = reducer.__globals__['SpeechRecognitionStatus'].IDLE
     assert result.state.status == idle
-
-
-def test_trigger_intents_while_busy_settles_to_idle(
-    reducer: Callable[..., Any],
-) -> None:
-    """An intents trigger while already busy falls through to IDLE."""
-    from dataclasses import replace
-
-    action = reducer.__globals__['SpeechRecognitionTriggerModeAction']
-    wake_mode = reducer.__globals__['WakeMode']
-    status = reducer.__globals__['SpeechRecognitionStatus']
-    # Non-IDLE status skips the "start intents" arm so it reaches the final
-    # fall-through that resets to IDLE.
-    state = replace(_state(reducer), status=status.INTENTS_WAITING)
-
-    result = reducer(state, action(mode=wake_mode.INTENTS))
-
-    assert result.state.status == status.IDLE
 
 
 def test_wake_word_detection_with_invalid_engine_is_safe(

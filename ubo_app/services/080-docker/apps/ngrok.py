@@ -40,7 +40,7 @@ Follow these steps:
 3. Convert it to {QR|K Y UW AA R} code
 4. Scan QR code to input the token""",
                     ),
-                    pattern=rf'^[a-zA-Z0-9]{20, 30}_[a-zA-Z0-9]{20, 30}$',
+                    pattern=r'^[a-zA-Z0-9]{20,30}_[a-zA-Z0-9]{20,30}$',
                 ),
                 WebUIInputDescription(),
             ],

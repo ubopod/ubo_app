@@ -14,9 +14,12 @@ if TYPE_CHECKING:
     from redux import BaseAction
 
     from ubo_app.engines.abstraction.ai_provider_mixin import AIProviderMixin
+    from ubo_app.store.services.assistant import CustomLLMModel
     from ubo_app.store.services.localization import LanguageCode
 
 import playback_policy
+from custom_models import add_custom_model, custom_models_of
+from custom_models import delete_action as delete_custom_model_action
 from engines_registry import (
     IMAGE_GENERATOR_ENGINES,
     LLM_ENGINES,
@@ -38,30 +41,13 @@ from system_prompt_menu import (
 
 from ubo_app.colors import DANGER_COLOR, INFO_COLOR, WARNING_COLOR
 from ubo_app.constants.assistant import (
-    ANTHROPIC_API_KEY_SECRET_ID,
-    ASSEMBLYAI_API_KEY_SECRET_ID,
-    CEREBRAS_API_KEY_SECRET_ID,
-    DEEPGRAM_API_KEY_SECRET_ID,
-    DEEPSEEK_API_KEY_SECRET_ID,
     DEFAULT_ELEVENLABS_TTS_VOICE,
     DEFAULT_ELEVENLABS_TTS_VOICE_LABEL,
     DEFAULT_LLM_OLLAMA_MODEL,
-    ELEVENLABS_API_KEY_SECRET_ID,
     ELEVENLABS_VOICE_ID,
     ELEVENLABS_VOICE_ID_PATTERN,
-    GENERIC_LLM_API_KEY_SECRET_ID,
-    GENERIC_LLM_BASE_URL_SECRET_ID,
-    GENERIC_LLM_MODEL_SECRET_ID,
-    GOOGLE_CLOUD_SERVICE_ACCOUNT_KEY_SECRET_ID,
-    GROK_API_KEY_SECRET_ID,
-    MISTRAL_API_KEY_SECRET_ID,
     MOONSHINE_DOWNLOAD_NOTIFICATION_ID,
     OLLAMA_RAM_LIMIT_NOTIFICATION_ID,
-    OPENAI_API_KEY_SECRET_ID,
-    OPENROUTER_API_KEY_SECRET_ID,
-    QWEN_API_KEY_SECRET_ID,
-    RIME_API_KEY_SECRET_ID,
-    VENICE_API_KEY_SECRET_ID,
 )
 from ubo_app.engines.abstraction.needs_setup_mixin import NeedsSetupMixin
 from ubo_app.engines.abstraction.remote_mixin import RemoteMixin
@@ -220,7 +206,6 @@ from ubo_app.utils.menu_items import (
     SELECTED_ITEM_PARAMETERS,
     UNSELECTED_ITEM_PARAMETERS,
     ItemParameters,
-    build_selection_menu,
 )
 from ubo_app.utils.persistent_store import register_persistent_store
 
@@ -418,6 +403,15 @@ def _register_persistent_stores() -> None:
         ),
     )
     register_persistent_store(
+        'assistant:custom_llm_models',
+        lambda state: json.dumps(
+            [
+                {'llm_name': entry.llm_name.value, 'model': entry.model}
+                for entry in state.assistant.custom_llm_models
+            ],
+        ),
+    )
+    register_persistent_store(
         'assistant:generic_llm_providers',
         lambda state: json.dumps(
             [
@@ -571,32 +565,9 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
     @store.autorun(
         lambda _: secrets_modification_time(),
     )
-    def secrets_monitor(_: float) -> dict[str, str | None]:
-        """Monitor secrets file changes and return current API keys."""
-        return {
-            'openai': secrets.read_secret(OPENAI_API_KEY_SECRET_ID),
-            'google_cloud': secrets.read_secret(
-                GOOGLE_CLOUD_SERVICE_ACCOUNT_KEY_SECRET_ID,
-            ),
-            'grok': secrets.read_secret(GROK_API_KEY_SECRET_ID),
-            'elevenlabs_key': secrets.read_secret(ELEVENLABS_API_KEY_SECRET_ID),
-            'elevenlabs_voice': secrets.read_secret(ELEVENLABS_VOICE_ID),
-            'cerebras': secrets.read_secret(CEREBRAS_API_KEY_SECRET_ID),
-            'anthropic': secrets.read_secret(ANTHROPIC_API_KEY_SECRET_ID),
-            'qwen': secrets.read_secret(QWEN_API_KEY_SECRET_ID),
-            'deepseek': secrets.read_secret(DEEPSEEK_API_KEY_SECRET_ID),
-            'openrouter': secrets.read_secret(OPENROUTER_API_KEY_SECRET_ID),
-            'mistral': secrets.read_secret(MISTRAL_API_KEY_SECRET_ID),
-            'venice': secrets.read_secret(VENICE_API_KEY_SECRET_ID),
-            'generic_llm_base_url': secrets.read_secret(
-                GENERIC_LLM_BASE_URL_SECRET_ID,
-            ),
-            'generic_llm_api_key': secrets.read_secret(GENERIC_LLM_API_KEY_SECRET_ID),
-            'generic_llm_model': secrets.read_secret(GENERIC_LLM_MODEL_SECRET_ID),
-            'deepgram': secrets.read_secret(DEEPGRAM_API_KEY_SECRET_ID),
-            'assemblyai': secrets.read_secret(ASSEMBLYAI_API_KEY_SECRET_ID),
-            'rime': secrets.read_secret(RIME_API_KEY_SECRET_ID),
-        }
+    def secrets_monitor(mtime: float) -> float:
+        """Monitor secrets file mtime as a refire trigger without exposing keys."""
+        return mtime
 
     def _deduped_providers(
         generic_llm_providers: tuple[GenericLLMProvider, ...] = (),
@@ -774,7 +745,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
     )
     def providers(
         data: tuple[
-            dict[str, str | None],
+            float,
             dict[str, bool],
             tuple[GenericLLMProvider, ...],
         ],
@@ -910,7 +881,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
         data: tuple[
             dict[str, bool],
             dict[AssistantLLMName, str],
-            dict[str, str | None],
+            float,
             dict[str, tuple[str, ...]],
             dict[str, bool],
             str,
@@ -1478,7 +1449,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
         ),
     )
     def stt_providers(
-        data: tuple[AssistantSTTName, dict[str, str | None], dict[str, bool]],
+        data: tuple[AssistantSTTName, float, dict[str, bool]],
     ) -> None:
         """Update dynamic menu for STT engine selection."""
         from engine_menu_builder import build_engine_menu
@@ -1511,7 +1482,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
     def llm_providers(
         data: tuple[
             AssistantLLMName,
-            dict[str, str | None],
+            float,
             dict[str, bool],
             tuple[GenericLLMProvider, ...],
             str,
@@ -1568,13 +1539,19 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
         lambda state: (
             state.assistant.selected_models,
             state.assistant.provider_setup_status,
+            state.assistant.custom_llm_models,
         ),
     )
     def llm_model_pickers(
-        data: tuple[dict[AssistantLLMName, str], dict[str, bool]],
+        data: tuple[
+            dict[AssistantLLMName, str],
+            dict[str, bool],
+            tuple[CustomLLMModel, ...],
+        ],
     ) -> None:
         """Build per-provider model-selection submenus."""
         selected_models = data[0]
+        custom_llm_models = data[2]
 
         for action_id in _llm_model_select_action_ids:
             unregister_action(action_id)
@@ -1589,9 +1566,10 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
                 llm_name,
                 DEFAULT_MODELS.get(llm_name, ''),
             )
+            custom_models = custom_models_of(custom_llm_models, llm_name)
 
-            options: list[tuple[str, str, str]] = []
-            for model in curated:
+            items: list[MenuItemData] = []
+            for model in dict.fromkeys((*curated, *custom_models)):
                 action_id = f'assistant:select-llm-model:{llm_name.value}:{model}'
                 _llm_model_select_action_ids.append(action_id)
                 register_action(
@@ -1607,16 +1585,77 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
                     ),
                     allow_reregister=True,
                 )
-                options.append((model, model, action_id))
+                parameters = (
+                    SELECTED_ITEM_PARAMETERS
+                    if model == selected_model
+                    else UNSELECTED_ITEM_PARAMETERS
+                )
+                items.append(
+                    MenuItemData(
+                        key=f'select:{model}',
+                        label=model,
+                        icon=parameters['icon'],
+                        background_color=parameters.get('background_color'),
+                        action_id=action_id,
+                    ),
+                )
+
+            add_action_id = f'assistant:llm:add-model:{llm_name.value}'
+            _llm_model_select_action_ids.append(add_action_id)
+            register_action(
+                add_action_id,
+                lambda ln=llm_name: (create_task(add_custom_model(ln)), None)[1],
+                allow_reregister=True,
+            )
+            items.append(
+                MenuItemData(
+                    key='add-model',
+                    label='Add Custom Model',
+                    icon='󰐕',
+                    action_id=add_action_id,
+                ),
+            )
+
+            for model in custom_models:
+                delete_action_id = (
+                    f'assistant:llm:delete-model:{llm_name.value}:{model}'
+                )
+                _register_delete_prompt(
+                    delete_action_id=delete_action_id,
+                    confirm_action_id=(
+                        f'assistant:llm:confirm-delete-model:{llm_name.value}:{model}'
+                    ),
+                    title='Delete Model',
+                    prompt=f'Remove "{model}" from the list?',
+                    action=delete_custom_model_action(
+                        llm_name=llm_name,
+                        model=model,
+                        selected_model=selected_model,
+                        default_model=DEFAULT_MODELS.get(llm_name, ''),
+                        custom_models=custom_models,
+                    ),
+                    tracker=_llm_model_select_action_ids,
+                )
+                items.append(
+                    MenuItemData(
+                        key=f'delete:{model}',
+                        label=f'Delete {model}',
+                        icon='󰆴',
+                        color=DANGER_COLOR,
+                        action_id=delete_action_id,
+                    ),
+                )
 
             engine_label = getattr(engine, 'label', llm_name.value)
-            build_selection_menu(
-                options=options,
-                selected_key=selected_model,
-                menu_id=f'assistant:llm:models:{llm_name.value}',
-                title='Select Model',
-                heading=engine_label,
-                sub_heading=f'Pick a model for {engine_label}.',
+            store.dispatch(
+                UpdateDynamicMenuAction(
+                    menu_id=f'assistant:llm:models:{llm_name.value}',
+                    title='Select Model',
+                    heading=engine_label,
+                    sub_heading=f'Pick a model for {engine_label}.',
+                    items=tuple(items),
+                    placeholder='',
+                ),
             )
 
     _ollama_categories_action_ids: list[str] = []
@@ -3138,7 +3177,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
         ),
     )
     def tts_providers(
-        data: tuple[AssistantTTSName, dict[str, str | None], dict[str, bool]],
+        data: tuple[AssistantTTSName, float, dict[str, bool]],
     ) -> None:
         """Update dynamic menu for TTS engine selection."""
         from engine_menu_builder import build_engine_menu
@@ -3169,7 +3208,7 @@ def _setup_autorun_and_handlers() -> tuple:  # noqa: C901, PLR0915
     def image_generator_providers(
         data: tuple[
             AssistantImageGeneratorName,
-            dict[str, str | None],
+            float,
             dict[str, bool],
         ],
     ) -> None:
@@ -3426,7 +3465,10 @@ async def init_service() -> None:  # noqa: PLR0915
     for _llm_name in LLM_ENGINES:
         register_menu_content_dependency(
             f'assistant:llm:models:{_llm_name.value}',
-            lambda s, ln=_llm_name: s.assistant.selected_models.get(ln, ''),
+            lambda s, ln=_llm_name: (
+                s.assistant.selected_models.get(ln, ''),
+                custom_models_of(s.assistant.custom_llm_models, ln),
+            ),
         )
     # Provider-detail menus depend on the provider's setup status (so the
     # "Update" / "Delete" rows refresh) and the active model for the

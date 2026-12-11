@@ -70,9 +70,11 @@ if TYPE_CHECKING:
 # drop truncates the rest of the utterance. Only the device kept playing,
 # because ``audio_manager`` reads an in-process buffer nothing drops from.
 #
-# 256 restores ~21 s at 8 KB chunks -- the headroom this had before the split.
+# 256 restored ~21 s at 8 KB chunks. TTS is back to one sample per frame, as core
+# now splits it for microcontrollers after this queue (see ``mcu_audio.py``), so
+# it holds ~2 min.
 # The cost is bounded and core-side only: queued events are shared references,
-# not copies, so a fully-backed-up subscription holds ~2 MB and several
+# not copies, so a fully-backed-up subscription holds ~12 MB and several
 # subscriptions stalled at the same point in a stream share it.
 SUBSCRIPTION_QUEUE_SIZE = 256
 

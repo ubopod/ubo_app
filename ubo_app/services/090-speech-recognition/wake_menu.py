@@ -23,6 +23,7 @@ from microwakeword_engine import install_uploaded_model as micro_install_uploade
 from microwakeword_engine import probability_cutoff_for as micro_probability_cutoff_for
 from microwakeword_engine import scan_models as micro_scan_models
 from openwakeword_engine import (
+    HELPER_MODEL_STEMS,
     MODELS_DIR,
     helpers_available,
     scan_models,
@@ -53,10 +54,7 @@ from ubo_app.store.input.types import (
     WebUIInputDescription,
 )
 from ubo_app.store.main import store
-from ubo_app.store.services.assistant import (
-    DEFAULT_VOSK_MODEL_ID,
-    AssistantSetConversationEndPhrasesAction,
-)
+from ubo_app.store.services.assistant import AssistantSetConversationEndPhrasesAction
 from ubo_app.store.services.infrared import (
     InfraredAddDeviceAction,
     InfraredDevice,
@@ -124,7 +122,6 @@ def _build_toggle_item(
 
 # Per-mode short title + helper text (title used for menu rows + submenu heading).
 _WAKE_MODE_META: dict[WakeMode, tuple[str, str]] = {
-    WakeMode.INTENTS: ('Shortcut', 'Triggers a voice shortcut.'),
     WakeMode.QUICK_CHAT: ('Short Chat', 'Starts a short chat.'),
     WakeMode.CONVERSATION: ('Conversation', 'Starts a long conversation.'),
     WakeMode.STOP_TALKING: ('Silence', 'Stops the assistant talking.'),
@@ -135,7 +132,6 @@ _WAKE_MODE_META: dict[WakeMode, tuple[str, str]] = {
 }
 # All modes are grouped under "Phrases" (including Silence = STOP_TALKING).
 _PHRASE_MODES: tuple[WakeMode, ...] = (
-    WakeMode.INTENTS,
     WakeMode.QUICK_CHAT,
     WakeMode.CONVERSATION,
     WakeMode.STOP_TALKING,
@@ -149,21 +145,6 @@ def _read_speech_recognition_state(
     state: SpeechRecognitionState,
 ) -> SpeechRecognitionState:
     return state
-
-
-def _notify_blocked_no_model() -> None:
-    store.dispatch(
-        NotificationsAddAction(
-            notification=Notification(
-                id='speech_recognition:wake-phrase-no-model',
-                title='Model required',
-                content='Download the Vosk speech model before editing wake phrases.',
-                importance=Importance.HIGH,
-                display_type=NotificationDisplayType.FLASH,
-                icon='',
-            ),
-        ),
-    )
 
 
 def _notify_rejected(problems: list[str]) -> None:
@@ -193,15 +174,13 @@ def _clean_phrase_lines(raw: str) -> list[str]:
 
 # --- Web UI trigger editing (multi-step: pick source, then provide a value) ---
 
-_SOURCE_VOSK = 'Vosk'
-_SOURCE_OPENWAKEWORD = 'OpenWakeWord'
 _SOURCE_MICROWAKEWORD = 'microWakeWord'
+_SOURCE_OPENWAKEWORD = 'OpenWakeWord'
 _SOURCE_PICOVOICE = 'Picovoice'
 _SOURCE_INFRARED = 'Infrared'
 _SOURCE_ORDER: tuple[str, ...] = (
-    _SOURCE_VOSK,
-    _SOURCE_OPENWAKEWORD,
     _SOURCE_MICROWAKEWORD,
+    _SOURCE_OPENWAKEWORD,
     _SOURCE_PICOVOICE,
     _SOURCE_INFRARED,
 )
@@ -244,23 +223,6 @@ def _find_ir_device(protocol: str, scancode: str) -> InfraredDevice | None:
     )
 
 
-@store.with_state(
-    lambda state: (
-        state.assistant.selected_vosk_model,
-        state.assistant.vosk_downloaded_models,
-    ),
-)
-def _vosk_model_downloaded(data: tuple[str, tuple[str, ...]]) -> bool:
-    """Whether the active Vosk model is downloaded (on disk), not merely loaded.
-
-    Readiness is about the model existing on disk; the engine loads it lazily, so
-    ``wake_word_model()`` (the in-memory Kaldi model) can still be None right after
-    a fresh download. Mirrors the Voice Shortcuts menu's availability check.
-    """
-    selected, downloaded = data
-    return (selected or DEFAULT_VOSK_MODEL_ID) in downloaded
-
-
 def _source_unavailable(
     source: str,
     state: SpeechRecognitionState,
@@ -272,14 +234,6 @@ def _source_unavailable(
     dropdown (the Web UI SELECT can't truly disable an option); the notice is
     flashed if the user picks the source and presses Provide anyway.
     """
-    if source == _SOURCE_VOSK:
-        if not _vosk_model_downloaded():
-            return (
-                '(model needed)',
-                'Download the Vosk speech model before adding a Vosk phrase '
-                '(Voice Shortcuts → Download Vosk).',
-            )
-        return None
     if source in _SOURCE_ENGINES:
         engine = _SOURCE_ENGINES[source]
         label = _engine_label(engine)
@@ -323,7 +277,7 @@ def _parse_source(label: str) -> str:
     return next((s for s in _SOURCE_ORDER if label.startswith(s)), label)
 
 
-async def _add_trigger_form(mode: WakeMode, engines_manager: EnginesManager) -> None:
+async def _add_trigger_form(mode: WakeMode) -> None:
     """Step 1: pick the trigger source, then open its value form (step 2)."""
     title = _WAKE_MODE_META[mode][0]
     state = _read_speech_recognition_state()
@@ -363,94 +317,21 @@ async def _add_trigger_form(mode: WakeMode, engines_manager: EnginesManager) -> 
     if unavailable is not None:
         _notify_setup_required(unavailable[1])
         return
-    await _provide_value_form(mode, source, engines_manager, replace_target=None)
+    await _provide_value_form(mode, source)
 
 
-async def _provide_value_form(
-    mode: WakeMode,
-    source: str,
-    engines_manager: EnginesManager,
-    replace_target: WakeWordTrigger | InfraredDevice | None,
-) -> None:
-    """Step 2: collect the source-specific value and save (replacing if editing)."""
-    if source == _SOURCE_VOSK:
-        await _vosk_value_form(mode, engines_manager, replace_target)
-    elif source in _SOURCE_ENGINES:
-        await _model_engine_value_form(_SOURCE_ENGINES[source], mode, replace_target)
+async def _provide_value_form(mode: WakeMode, source: str) -> None:
+    """Step 2: collect the source-specific value and save it."""
+    if source in _SOURCE_ENGINES:
+        await _model_engine_value_form(
+            _SOURCE_ENGINES[source],
+            mode,
+            replace_target=None,
+        )
     elif source == _SOURCE_INFRARED:
-        await _infrared_value_form(mode, replace_target)
+        await _infrared_value_form(mode, replace_target=None)
     else:
         _notify_setup_required("Picovoice isn't configured yet.")
-
-
-async def _vosk_value_form(
-    mode: WakeMode,
-    engines_manager: EnginesManager,
-    replace_target: WakeWordTrigger | InfraredDevice | None,
-) -> None:
-    """Type a Vosk phrase; validate it against the Vosk vocab + collisions."""
-    if not _vosk_model_downloaded():
-        _notify_blocked_no_model()
-        return
-    # The in-memory Kaldi model is only needed for vocab validation; it loads
-    # lazily, so it may be None even though the model is downloaded — in that case
-    # we skip the vocab check (collisions are still enforced).
-    model = engines_manager.wake_word_model()
-    title = _WAKE_MODE_META[mode][0]
-    old = replace_target if isinstance(replace_target, WakeWordTrigger) else None
-    try:
-        _, result = await ubo_input(
-            prompt=f'{"Edit" if old else "Add"} {title} phrase',
-            descriptions=[
-                WebUIInputDescription(
-                    fields=[
-                        InputFieldDescription(
-                            name='phrase',
-                            label='Phrase',
-                            type=InputFieldType.TEXT,
-                            description='A short spoken phrase for Vosk to detect.',
-                            default_value=old.value if old else None,
-                            required=True,
-                        ),
-                    ],
-                ),
-            ],
-        )
-    except asyncio.CancelledError:
-        return
-    if result is None:
-        return
-    phrase = (result.data.get('phrase', '') or '').strip().casefold()
-    if not phrase or (old is not None and phrase == old.value):
-        return
-    state = _read_speech_recognition_state()
-    problems = (
-        [f'"{phrase}": {p}' for p in validate_phrase(phrase, model)]
-        if model is not None
-        else []
-    )
-    problems += [
-        f'"{phrase}": {p}'
-        for p in phrase_collisions(phrase, WakeWordEngineName.VOSK, state)
-    ]
-    if problems:
-        _notify_rejected(problems)
-        return
-    actions: list[object] = []
-    if old is not None:
-        actions.append(
-            WakeTriggerRemoveAction(engine=WakeWordEngineName.VOSK, id=old.id),
-        )
-    actions.append(
-        WakeTriggerAddAction(
-            engine=WakeWordEngineName.VOSK,
-            id=uuid4().hex,
-            label=phrase,
-            mode=mode,
-            value=phrase,
-        ),
-    )
-    store.dispatch(*actions)
 
 
 def _parse_sensitivity(raw: str | None) -> float:
@@ -470,17 +351,17 @@ def _default_sensitivity(engine: WakeWordEngineName, model_id: str) -> float:
     trigger reproduces upstream's tuning instead of the generic 0.5, which for
     most of these models would be far too trigger-happy.
 
-    An uploaded model has no catalog entry, so its cutoff is read back from the
-    manifest it was installed with — otherwise every custom model would land on
-    exactly the 0.5 this exists to avoid.
+    The installed manifest wins over the catalog: an uploaded model has no
+    catalog entry, and the bundled ``okay_nabu`` is a different build from the
+    catalog's, with a different cutoff.
     """
     if engine == WakeWordEngineName.MICROWAKEWORD:
-        model = microwakeword_model_for(model_id)
-        if model is not None:
-            return 1 - model.probability_cutoff
         cutoff = micro_probability_cutoff_for(model_id)
         if cutoff is not None:
             return 1 - cutoff
+        model = microwakeword_model_for(model_id)
+        if model is not None:
+            return 1 - model.probability_cutoff
     return 0.5
 
 
@@ -659,15 +540,27 @@ async def _infrared_value_form(
     store.dispatch(*actions)
 
 
+def _wake_trigger_phrases(state: SpeechRecognitionState) -> set[str]:
+    """Return casefolded spoken labels and raw values of all wake triggers."""
+    phrases: set[str] = set()
+    for config in state.wake_engines:
+        for trigger in config.triggers:
+            for candidate in (trigger.label, trigger.value):
+                normalized = candidate.strip().casefold()
+                if normalized:
+                    phrases.add(normalized)
+    return phrases
+
+
 async def _end_phrases_form(engines_manager: EnginesManager) -> None:
     """Edit the conversation end phrases (multiple alternatives, one per line).
 
     End phrases are an assistant-conversation policy, not tied to any one wake
     engine, so editing isn't gated on the Vosk model: when the Kaldi model is
-    loaded its vocabulary is validated; when it isn't (OpenWakeWord/IR-only users),
-    only the empty/duplicate and wake-phrase-collision checks run.
+    loaded its vocabulary is validated; when it isn't, only the empty/duplicate
+    and wake-word-collision checks run.
     """
-    model = engines_manager.wake_word_model()
+    model = engines_manager.vosk_model()
 
     raw = '\n'.join(_read_speech_recognition_state().conversation_end_phrases)
     try:
@@ -696,11 +589,7 @@ async def _end_phrases_form(engines_manager: EnginesManager) -> None:
     raw = (result.data.get('phrases', '') if result else '') or ''
     lines = _clean_phrase_lines(raw)
     state = _read_speech_recognition_state()
-    wake_values = {
-        trigger.value.casefold()
-        for config in state.wake_engines
-        for trigger in config.triggers
-    }
+    wake_phrases = _wake_trigger_phrases(state)
     problems: list[str] = []
     if not lines:
         problems.append('Enter at least one phrase.')
@@ -709,7 +598,7 @@ async def _end_phrases_form(engines_manager: EnginesManager) -> None:
             problems += [
                 f'"{phrase}": {p}' for p in validate_phrase(phrase, model)
             ]
-        if phrase in wake_values:
+        if phrase in wake_phrases:
             problems.append(f'"{phrase}": already used by a wake phrase.')
     if problems:
         _notify_rejected(problems)
@@ -720,7 +609,6 @@ async def _end_phrases_form(engines_manager: EnginesManager) -> None:
 
 
 _ENGINE_LABELS: dict[WakeWordEngineName, str] = {
-    WakeWordEngineName.VOSK: 'Vosk',
     WakeWordEngineName.OPENWAKEWORD: 'OpenWakeWord',
     WakeWordEngineName.MICROWAKEWORD: 'microWakeWord',
 }
@@ -728,8 +616,7 @@ def _engine_label(engine: WakeWordEngineName) -> str:
     return _ENGINE_LABELS.get(engine, engine.value)
 
 
-# The engines that keep a pool of model files on disk (Vosk matches spoken
-# phrases instead, so it has no pool and no model menus).
+# The engines that keep a pool of model files on disk.
 _MODEL_ENGINES: tuple[WakeWordEngineName, ...] = (
     WakeWordEngineName.OPENWAKEWORD,
     WakeWordEngineName.MICROWAKEWORD,
@@ -950,6 +837,19 @@ async def _install_micro_upload(data: Mapping[str, str], label: str) -> None:
     )
 
 
+def _write_openwakeword_model_atomic(stem: str, model_bytes: bytes) -> None:
+    """Atomically write an uploaded OpenWakeWord ``.onnx`` model to disk."""
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    target_path = MODELS_DIR / f'{stem}.onnx'
+    tmp_path = MODELS_DIR / f'.{stem}.{uuid4().hex}.onnx.tmp'
+    try:
+        tmp_path.write_bytes(model_bytes)
+        tmp_path.replace(target_path)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 async def _install_openwakeword_upload(data: Mapping[str, str], label: str) -> None:
     """Install an uploaded OpenWakeWord ``.onnx`` model."""
     engine = WakeWordEngineName.OPENWAKEWORD
@@ -965,6 +865,11 @@ async def _install_openwakeword_upload(data: Mapping[str, str], label: str) -> N
         return
 
     stem = _model_stem(data.get('model_file_name', ''), label)
+    if stem in HELPER_MODEL_STEMS:
+        _notify_rejected(
+            [f'"{stem}" is a reserved OpenWakeWord helper model name.'],
+        )
+        return
     if stem in scan_models():
         _notify_duplicate(stem, engine)
         return
@@ -986,9 +891,13 @@ async def _install_openwakeword_upload(data: Mapping[str, str], label: str) -> N
         _notify_rejected(["That file isn't a valid OpenWakeWord .onnx model."])
         return
 
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    # The ONNX payload can be several MB — write it off the loop.
-    await asyncio.to_thread((MODELS_DIR / f'{stem}.onnx').write_bytes, model_bytes)
+    # The ONNX payload can be several MB — write it off the loop atomically.
+    try:
+        await asyncio.to_thread(_write_openwakeword_model_atomic, stem, model_bytes)
+    except OSError:
+        logger.exception('Failed to save uploaded OpenWakeWord model')
+        _notify_rejected(['Could not save model file to disk.'])
+        return
     store.dispatch(
         WakeWordSetAvailableModelsAction(engine=engine, models=tuple(scan_models())),
         WakeWordSetModelsStatusAction(
@@ -1116,8 +1025,8 @@ def _dispatch_mode_menu(
 ) -> None:
     """Headed list of every trigger for *mode* across all sources + an Add row.
 
-    Shortcut / Short Chat / Conversation lead with an Enable/Disable switch;
-    Silence (STOP_TALKING) has no switch and is always armed.
+    Every mode leads with an Enable/Disable switch except Silence
+    (STOP_TALKING), which is always armed.
     """
     title, description = _WAKE_MODE_META[mode]
     is_enabled = mode == WakeMode.STOP_TALKING or mode in enabled_wake_modes
@@ -1454,6 +1363,8 @@ def register_wake_handlers(  # noqa: C901, PLR0915
 
     def _toggle_mode(action_id: str) -> None:
         mode = WakeMode(action_id.removeprefix('speech-recognition:toggle-mode:'))
+        if mode not in _WAKE_MODE_META:
+            return
         is_on = mode in _read_speech_recognition_state().enabled_wake_modes
         store.dispatch(
             SpeechRecognitionSetWakeModeEnabledAction(mode=mode, enabled=not is_on),
@@ -1461,7 +1372,9 @@ def register_wake_handlers(  # noqa: C901, PLR0915
 
     def _add_trigger(action_id: str) -> None:
         mode = WakeMode(action_id.removeprefix('speech-recognition:add-trigger:'))
-        create_task(_add_trigger_form(mode, engines_manager))
+        if mode not in _WAKE_MODE_META:
+            return
+        create_task(_add_trigger_form(mode))
 
     def _open_trigger(action_id: str) -> None:
         engine_str, mode_str, trigger_id = action_id.removeprefix(
@@ -1513,18 +1426,13 @@ def register_wake_handlers(  # noqa: C901, PLR0915
             trigger_id,
         )
         store.dispatch(StackPopAction())
-        if trigger is None:
+        mode = WakeMode(mode_str)
+        if trigger is None or mode not in _WAKE_MODE_META:
             return
-        source = (
-            _SOURCE_VOSK
-            if engine == WakeWordEngineName.VOSK
-            else _SOURCE_OPENWAKEWORD
-        )
         create_task(
-            _provide_value_form(
-                WakeMode(mode_str),
-                source,
-                engines_manager,
+            _model_engine_value_form(
+                engine,
+                mode,
                 replace_target=trigger,
             ),
         )
@@ -1582,15 +1490,11 @@ def register_wake_handlers(  # noqa: C901, PLR0915
         ).split(':', 2)
         device = _find_ir_device(protocol, scancode)
         store.dispatch(StackPopAction())
-        if device is None:
+        mode = WakeMode(mode_str)
+        if device is None or mode not in _WAKE_MODE_META:
             return
         create_task(
-            _provide_value_form(
-                WakeMode(mode_str),
-                _SOURCE_INFRARED,
-                engines_manager,
-                replace_target=device,
-            ),
+            _infrared_value_form(mode, replace_target=device),
         )
 
     def _remove_ir(action_id: str) -> None:

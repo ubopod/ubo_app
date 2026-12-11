@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib.util
 import io
 import json
 import shutil
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -28,7 +30,10 @@ from typing_extensions import override
 
 from ubo_app.engines.microwakeword_catalog import MODELS_DIR
 from ubo_app.logger import logger
-from ubo_app.store.services.speech_recognition import WakeWordEngineName
+from ubo_app.store.services.speech_recognition import (
+    DEFAULT_MICROWAKEWORD_TRIGGERS,
+    WakeWordEngineName,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -36,10 +41,13 @@ if TYPE_CHECKING:
     from abstraction.wake_word_recognition_mixin import WakeTrigger
     from pymicro_wakeword import MicroWakeWord, MicroWakeWordFeatures
 
+    from ubo_app.store.services.speech_recognition import WakeWordTrigger
+
 __all__ = [
     'MODELS_DIR',
     'MicroWakeWordEngine',
     'delete_model',
+    'install_default_models',
     'install_uploaded_model',
     'probability_cutoff_for',
     'scan_models',
@@ -228,6 +236,60 @@ def install_uploaded_model(
     return True
 
 
+def _bundled_models_dir() -> Path | None:
+    """Return the models directory inside the ``pymicro-wakeword`` package.
+
+    Located through its import spec rather than by importing it, which would
+    pull in numpy and the native TFLite library just to find a path.
+    """
+    spec = importlib.util.find_spec('pymicro_wakeword')
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(spec.submodule_search_locations[0]) / 'models'
+
+
+def install_default_models(triggers: Sequence[WakeWordTrigger]) -> None:
+    """Copy the bundled model of each default trigger in *triggers* into place.
+
+    Only the seeded triggers qualify, matched by id: the catalog has a different
+    ``okay_nabu`` build, so filling in a missing model by name could put a build
+    under a user's own trigger that its sensitivity wasn't tuned for. Deleting a
+    model also removes its triggers, so a deleted default is never reinstalled.
+    """
+    default_pairs = {
+        (trigger.id, trigger.value) for trigger in DEFAULT_MICROWAKEWORD_TRIGGERS
+    }
+    installed = scan_models()
+    missing = [
+        trigger.value
+        for trigger in triggers
+        if (trigger.id, trigger.value) in default_pairs
+        and trigger.value not in installed
+    ]
+    if not missing:
+        return
+    source = _bundled_models_dir()
+    if source is None:
+        logger.error('pymicro-wakeword package not installed')
+        return
+    for model_id in missing:
+        staging = staging_paths(model_id)
+        try:
+            staging.directory.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / f'{model_id}.tflite', staging.weights)
+            shutil.copyfile(source / f'{model_id}.json', staging.config)
+            # Weights first, for the reason given in ``install_uploaded_model``.
+            staging.weights.replace(MODELS_DIR / f'{model_id}.tflite')
+            staging.config.replace(MODELS_DIR / f'{model_id}.json')
+        except OSError:
+            logger.exception(
+                'Failed to install default microWakeWord model',
+                extra={'model_id': model_id},
+            )
+        finally:
+            shutil.rmtree(staging.directory, ignore_errors=True)
+
+
 def probability_cutoff_for(model_id: str) -> float | None:
     """Return *model_id*'s tuned detection threshold from its installed manifest.
 
@@ -292,6 +354,9 @@ class MicroWakeWordEngine(WakeWordRecognitionMixin):
         self._id_to_trigger: dict[str, str] = {}
         self._id_to_sensitivity: dict[str, float] = {}
         self._loaded_signature: tuple[str, ...] | None = None
+        # Serializes native TFLite model lifecycle (`set_triggers` / `_unload_models`)
+        # on the event loop against worker-thread `_detect` calls.
+        self._model_lock = threading.Lock()
         super().__init__(label='microWakeWord')
 
     @property
@@ -308,43 +373,46 @@ class MicroWakeWordEngine(WakeWordRecognitionMixin):
     def set_triggers(self, triggers: Sequence[WakeTrigger] | None) -> None:
         """Set the triggers and (re)load only the enabled models on change."""
         super().set_triggers(triggers)
-        self._id_to_trigger = {trigger.value: trigger.id for trigger in self.triggers}
-        self._id_to_sensitivity = {
-            trigger.value: trigger.sensitivity for trigger in self.triggers
-        }
-        # Signature reflects the requested models that actually exist on disk,
-        # not just the requested set: a model whose files arrive later (e.g.
-        # finishes downloading) changes the signature and triggers a reload,
-        # instead of the signature committing to a set that ``_load_models``
-        # only partially loaded. Sensitivity is part of it too — it maps onto
-        # each model's ``probability_cutoff``, which is fixed at load time.
-        signature = tuple(
-            sorted(
-                f'{model_id}@{self._id_to_sensitivity[model_id]}'
-                for model_id in self._id_to_trigger
-                if (MODELS_DIR / f'{model_id}.json').exists()
-            ),
-        )
-        if signature == self._loaded_signature:
-            return
-        self._unload_models()
-        if not signature:
-            # No enabled models — nothing to load, treat as a committed empty
-            # state.
-            self._loaded_signature = signature
-            return
-        try:
-            self._load_models()
-        except (ImportError, RuntimeError):
-            # Leave the signature uncommitted so a later sync (e.g. once the
-            # model is downloaded) retries the load instead of short-circuiting.
-            self._loaded_signature = None
-            logger.exception(
-                'Failed to load microWakeWord models',
-                extra={'models_dir': MODELS_DIR},
+        with self._model_lock:
+            self._id_to_trigger = {
+                trigger.value: trigger.id for trigger in self.triggers
+            }
+            self._id_to_sensitivity = {
+                trigger.value: trigger.sensitivity for trigger in self.triggers
+            }
+            # Signature reflects the requested models that actually exist on disk,
+            # not just the requested set: a model whose files arrive later (e.g.
+            # finishes downloading) changes the signature and triggers a reload,
+            # instead of the signature committing to a set that ``_load_models``
+            # only partially loaded. Sensitivity is part of it too — it maps onto
+            # each model's ``probability_cutoff``, which is fixed at load time.
+            signature = tuple(
+                sorted(
+                    f'{model_id}@{self._id_to_sensitivity[model_id]}'
+                    for model_id in self._id_to_trigger
+                    if (MODELS_DIR / f'{model_id}.json').exists()
+                ),
             )
-        else:
-            self._loaded_signature = signature
+            if signature == self._loaded_signature:
+                return
+            self._unload_models()
+            if not signature:
+                # No enabled models — nothing to load, treat as a committed empty
+                # state.
+                self._loaded_signature = signature
+                return
+            try:
+                self._load_models()
+            except (ImportError, RuntimeError):
+                # Leave the signature uncommitted so a later sync (e.g. once the
+                # model is downloaded) retries the load instead of short-circuiting.
+                self._loaded_signature = None
+                logger.exception(
+                    'Failed to load microWakeWord models',
+                    extra={'models_dir': MODELS_DIR},
+                )
+            else:
+                self._loaded_signature = signature
 
     def _unload_models(self) -> None:
         """Release the loaded models' native TFLite interpreters.
@@ -414,30 +482,31 @@ class MicroWakeWordEngine(WakeWordRecognitionMixin):
 
         Synchronous and CPU-bound — call it off the event loop.
         """
-        if self._features is None:
-            return []
-        fired: list[str] = []
-        for frame in self._features.process_streaming(chunk):
-            for model_id, model in self._models.items():
-                if not model.process_streaming(frame):
-                    continue
-                trigger_id = self._id_to_trigger.get(model_id)
-                if trigger_id is None:
-                    continue
-                logger.info(
-                    'microWakeWord detected wake word',
-                    extra={
-                        'model': model_id,
-                        'sensitivity': self._id_to_sensitivity[model_id],
-                    },
-                )
-                fired.append(trigger_id)
-                # The sliding-window mean stays above the cutoff for several
-                # frames after an activation, so without this the same
-                # utterance fires repeatedly. ``reset`` clears the window and
-                # reloads the model to drop its streaming state.
-                model.reset()
-        return fired
+        with self._model_lock:
+            if self._features is None:
+                return []
+            fired: list[str] = []
+            for frame in self._features.process_streaming(chunk):
+                for model_id, model in self._models.items():
+                    if not model.process_streaming(frame):
+                        continue
+                    trigger_id = self._id_to_trigger.get(model_id)
+                    if trigger_id is None:
+                        continue
+                    logger.info(
+                        'microWakeWord detected wake word',
+                        extra={
+                            'model': model_id,
+                            'sensitivity': self._id_to_sensitivity[model_id],
+                        },
+                    )
+                    fired.append(trigger_id)
+                    # The sliding-window mean stays above the cutoff for several
+                    # frames after an activation, so without this the same
+                    # utterance fires repeatedly. ``reset`` clears the window and
+                    # reloads the model to drop its streaming state.
+                    model.reset()
+            return fired
 
     @override
     async def _run(self) -> None:

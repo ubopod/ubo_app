@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import socket
 from typing import TYPE_CHECKING, Any
 
@@ -67,7 +68,7 @@ class _BearerAuthMiddleware:
             return
 
         headers = dict(scope.get('headers', []))
-        if headers.get(b'authorization', b'') != self._expected:
+        if not hmac.compare_digest(headers.get(b'authorization', b''), self._expected):
             await send({
                 'type': 'http.response.start',
                 'status': 401,
@@ -251,6 +252,8 @@ class GatewayServer:
         )
 
         probe_task: asyncio.Task | None = None
+        serve_task: asyncio.Task | None = None
+        server: uvicorn.Server | None = None
         try:
             while True:
                 self._restart_event.clear()
@@ -261,6 +264,7 @@ class GatewayServer:
                         app,
                         log_level='warning',
                         lifespan='on',
+                        timeout_graceful_shutdown=5,
                     ),
                 )
                 # Hand uvicorn a *duplicate* fd each cycle: uvicorn closes the
@@ -285,7 +289,17 @@ class GatewayServer:
                 logger.info('MCP server set changed; rebuilding gateway')
                 server.should_exit = True
                 await serve_task
+                serve_task = None
+                server = None
         finally:
             if probe_task is not None:
                 probe_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await probe_task
+            if serve_task is not None and not serve_task.done():
+                if server is not None:
+                    server.should_exit = True
+                serve_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await serve_task
             sock.close()

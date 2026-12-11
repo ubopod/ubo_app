@@ -204,31 +204,18 @@ class PiperTTSService(TTSService):
 
     def synthesize(self, text: str) -> None:
         """Synthesize audio from text."""
-        if self._client is None:
-            # No voice loaded yet (none downloaded). Signal end-of-stream so
-            # the consumer in ``run_tts`` doesn't block on the queue.
-            self.get_event_loop().call_soon_threadsafe(
-                self.create_task,
-                self._sample_queue.put(None),
-            )
-            return
-        for audio_chunk in self._client.synthesize(text=text):
-            if audio_chunk:
-                sample = audio_chunk.audio_int16_bytes
-                self.tasks = [
-                    *self.tasks,
-                    self.get_event_loop().call_soon_threadsafe(
-                        self.create_task,
-                        self._sample_queue.put(sample),
-                    ),
-                ]
-        self.tasks = [
-            *self.tasks,
-            self.get_event_loop().call_soon_threadsafe(
-                self.create_task,
-                self._sample_queue.put(None),
-            ),
-        ]
+        loop = self.get_event_loop()
+        try:
+            if self._client is None:
+                return
+            for audio_chunk in self._client.synthesize(text=text):
+                if audio_chunk:
+                    sample = audio_chunk.audio_int16_bytes
+                    loop.call_soon_threadsafe(self._sample_queue.put_nowait, sample)
+        except Exception:
+            logger.exception('Piper synthesis worker failed')
+        finally:
+            loop.call_soon_threadsafe(self._sample_queue.put_nowait, None)
 
     @traced_stt
     async def run_tts(
@@ -284,6 +271,9 @@ class PiperTTSService(TTSService):
                         piece = audio_buffer[: self.chunk_size]
                         audio_buffer = audio_buffer[self.chunk_size :]
                         yield TTSAudioRawFrame(piece, self.sample_rate, 1)
+
+                if audio_buffer:
+                    yield TTSAudioRawFrame(audio_buffer, self.sample_rate, 1)
 
             yield TTSStoppedFrame()
 

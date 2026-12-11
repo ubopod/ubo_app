@@ -10,13 +10,16 @@ from uuid import uuid4
 
 from commands import (
     COMMANDS_PERSISTENT_KEY,
+    RETIRED_WAKE_SHORTCUT,
     SEEDED_IDS_PERSISTENT_KEY,
+    had_shortcut_commands,
     register_default_bindable_actions,
     register_shortcut_actions,
 )
 from engines_manager import EnginesManager
 from microwakeword_engine import MODELS_DIR as MICRO_MODELS_DIR
 from microwakeword_engine import delete_model as micro_delete_model
+from microwakeword_engine import install_default_models as micro_install_default_models
 from microwakeword_engine import scan_models as micro_scan_models
 from microwakeword_engine import staging_paths as micro_staging_paths
 from microwakeword_engine import validate_model as micro_validate_model
@@ -63,6 +66,7 @@ from ubo_app.store.services.assistant import (
     AssistantTriggerSourceUnion,
     WakePhraseTriggerSource,
 )
+from ubo_app.store.services.infrared import InfraredAddDeviceAction
 from ubo_app.store.services.notifications import (
     Importance,
     Notification,
@@ -91,6 +95,9 @@ from ubo_app.store.services.speech_recognition import (
     WakeWordModelStatusEntry,
     WakeWordSetAvailableModelsAction,
     WakeWordSetModelsStatusAction,
+    WakeWordTrigger,
+    had_shortcut_wake_triggers,
+    had_vosk_wake_phrases,
 )
 from ubo_app.utils.async_ import create_task
 from ubo_app.utils.bindable_action_input import prompt_for_parameters
@@ -162,17 +169,18 @@ def _register_static_menus() -> Subscriptions:
 
     store.dispatch(
         RegisterSettingAppAction(
-            category=SettingsCategory.ACCESSIBILITY,
-            priority=30,
-            label='Voice Shortcuts',
+            category=SettingsCategory.ASSISTANT,
+            # Just below Wake Up (100), above Speech Recognition (50).
+            priority=60,
+            label='Local Commands',
             icon='\U000f036e',
         ),
         # One "Wake Up" entry under Assistant: per-mode trigger phrases/models/IR
         # codes (under Phrases + Silence) and engine lifecycle (under Engines).
         RegisterSettingAppAction(
             category=SettingsCategory.ASSISTANT,
-            # Higher than every other Assistant entry (max is stt=50) so it sorts
-            # first (settings entries sort by priority descending).
+            # Higher than every other Assistant entry (next highest is
+            # Local Commands=60) so it sorts first (descending priority).
             priority=100,
             key='wake_up',
             label='Wake Up',
@@ -186,7 +194,7 @@ def _register_static_menus() -> Subscriptions:
 # Registered-setting keys (``service:key``) → the dynamic menu id they open.
 # Underscore keys map to hyphenated menu ids explicitly (no string munging).
 _SETTING_KEY_TO_MENU: dict[str, str] = {
-    # The Accessibility "Voice Shortcuts" entry opens the commands menu directly
+    # The Assistant "Local Commands" entry opens the commands menu directly
     # (the old intermediate 'speech-recognition:main' menu is gone).
     'speech_recognition:': 'speech-recognition:commands',
     'speech_recognition:wake_up': 'speech-recognition:wake-up',
@@ -393,9 +401,9 @@ async def _command_form(existing: SpeechRecognitionIntent | None) -> None:
 
     try:
         _, result = await ubo_input(
-            prompt='Edit voice command'
+            prompt='Edit local command'
             if existing
-            else 'Create a voice command',
+            else 'Create a local command',
             descriptions=[WebUIInputDescription(fields=fields)],
         )
     except asyncio.CancelledError:
@@ -531,58 +539,60 @@ def _register_command_actions() -> Subscriptions:
 
 
 
-def _register_persistence() -> None:
+def _register_persistence() -> Subscriptions:
     """Register the persistent-store keys for wake engines, end phrases, commands."""
-    register_persistent_store(
-        'speech_recognition:wake_engines',
-        lambda state: json.dumps(
-            [
-                {
-                    'engine': config.engine.value,
-                    'enabled': config.enabled,
-                    'triggers': [
-                        {
-                            'id': trigger.id,
-                            'label': trigger.label,
-                            'mode': trigger.mode.value,
-                            'value': trigger.value,
-                            'sensitivity': trigger.sensitivity,
-                        }
-                        for trigger in config.triggers
-                    ],
-                }
-                for config in state.speech_recognition.wake_engines
+    return [
+        register_persistent_store(
+            'speech_recognition:wake_engines',
+            lambda state: json.dumps(
+                [
+                    {
+                        'engine': config.engine.value,
+                        'enabled': config.enabled,
+                        'triggers': [
+                            {
+                                'id': trigger.id,
+                                'label': trigger.label,
+                                'mode': trigger.mode.value,
+                                'value': trigger.value,
+                                'sensitivity': trigger.sensitivity,
+                            }
+                            for trigger in config.triggers
+                        ],
+                    }
+                    for config in state.speech_recognition.wake_engines
+                ],
+            ),
+        ),
+        register_persistent_store(
+            'speech_recognition:enabled_wake_modes',
+            lambda state: [
+                mode.value for mode in state.speech_recognition.enabled_wake_modes
             ],
         ),
-    )
-    register_persistent_store(
-        'speech_recognition:enabled_wake_modes',
-        lambda state: [
-            mode.value for mode in state.speech_recognition.enabled_wake_modes
-        ],
-    )
-    register_persistent_store(
-        'speech_recognition:conversation_end_phrases',
-        lambda state: list(state.speech_recognition.conversation_end_phrases),
-    )
-    register_persistent_store(
-        COMMANDS_PERSISTENT_KEY,
-        lambda state: json.dumps(
-            [
-                {
-                    'id': command.id,
-                    'label': command.label,
-                    'phrases': command.phrases,
-                    'action_keys': command.action_keys,
-                }
-                for command in state.speech_recognition.intents
-            ],
+        register_persistent_store(
+            'speech_recognition:conversation_end_phrases',
+            lambda state: list(state.speech_recognition.conversation_end_phrases),
         ),
-    )
-    register_persistent_store(
-        SEEDED_IDS_PERSISTENT_KEY,
-        lambda state: list(state.speech_recognition.seeded_default_ids),
-    )
+        register_persistent_store(
+            COMMANDS_PERSISTENT_KEY,
+            lambda state: json.dumps(
+                [
+                    {
+                        'id': command.id,
+                        'label': command.label,
+                        'phrases': command.phrases,
+                        'action_keys': command.action_keys,
+                    }
+                    for command in state.speech_recognition.intents
+                ],
+            ),
+        ),
+        register_persistent_store(
+            SEEDED_IDS_PERSISTENT_KEY,
+            lambda state: list(state.speech_recognition.seeded_default_ids),
+        ),
+    ]
 
 
 # Stable id so each progress update replaces (not stacks) the same notification.
@@ -870,12 +880,70 @@ async def _handle_delete_model(event: WakeWordDeleteModelEvent) -> None:
     )
 
 
+def _notify_vosk_wake_phrases_removed() -> None:
+    store.dispatch(
+        NotificationsAddAction(
+            notification=Notification(
+                id='speech_recognition:vosk-wake-phrases-removed',
+                title='Wake words changed',
+                content='Vosk wake phrases were removed. Set up a wake word in '
+                'Wake Up → Engines.',
+                importance=Importance.HIGH,
+                display_type=NotificationDisplayType.STICKY,
+                icon='󰍬',
+            ),
+        ),
+    )
+
+
+def _notify_shortcut_mode_removed() -> None:
+    store.dispatch(
+        NotificationsAddAction(
+            notification=Notification(
+                id='speech_recognition:shortcut-mode-removed',
+                title='Shortcut mode removed',
+                content='The Shortcut wake mode was removed. Say your local '
+                'commands in Short Chat instead.',
+                importance=Importance.HIGH,
+                display_type=NotificationDisplayType.STICKY,
+                icon='󰍬',
+            ),
+        ),
+    )
+
+
+@store.with_state(
+    lambda state: tuple(
+        trigger
+        for config in state.speech_recognition.wake_engines
+        if config.engine == WakeWordEngineName.MICROWAKEWORD
+        for trigger in config.triggers
+    ),
+)
+def _read_micro_triggers(
+    triggers: tuple[WakeWordTrigger, ...],
+) -> tuple[WakeWordTrigger, ...]:
+    return triggers
+
+
 def init_service() -> Subscriptions:
     """Initialize speech recognition service."""
-    _register_persistence()
+    # Must come before ``_register_persistence``, which rewrites the persisted
+    # settings without what was removed — that rewrite is what keeps each of
+    # these to a single notice.
+    if had_vosk_wake_phrases():
+        _notify_vosk_wake_phrases_removed()
+    if had_shortcut_wake_triggers() or had_shortcut_commands():
+        _notify_shortcut_mode_removed()
+
+    persistence_subscriptions = _register_persistence()
 
     register_default_bindable_actions()
     register_shortcut_actions()
+
+    # Install bundled defaults before the engines first sync so boot doesn't
+    # miss them before the first model-pool scan completes.
+    micro_install_default_models(_read_micro_triggers())
 
     engines_manager = EnginesManager()
 
@@ -929,12 +997,12 @@ def init_service() -> Subscriptions:
     def speech_recognition_command_items(
         data: tuple[list[SpeechRecognitionIntent], str, tuple[str, ...]],
     ) -> None:
-        """Update the Voice Shortcuts menu listing each voice command.
+        """Update the Local Commands menu listing each voice command.
 
         The menu is headed so it can warn when the Vosk model — required for
-        wake-word and command recognition — hasn't been downloaded. When it's
-        missing, a "Download Vosk" item starts the download in place (voice
-        shortcuts only ever need Vosk, so there's no model to pick).
+        command recognition — hasn't been downloaded. When it's missing, a
+        "Download Vosk" item starts the download in place (local commands only
+        ever need Vosk, so there's no model to pick).
         """
         intents, selected_vosk_model, downloaded_models = data
         model_ready = (
@@ -974,12 +1042,12 @@ def init_service() -> Subscriptions:
         store.dispatch(
             UpdateDynamicMenuAction(
                 menu_id='speech-recognition:commands',
-                title='Voice Shortcuts',
-                heading='Voice Shortcuts',
+                title='Local Commands',
+                heading='Local Commands',
                 sub_heading=(
-                    'Speak a phrase after the wake word to run a shortcut.'
+                    'Say a phrase in Short Chat to run a command.'
                     if model_ready
-                    else 'Voice shortcuts need the Vosk model — press '
+                    else 'Local commands need the Vosk model — press '
                     'Download Vosk to get it.'
                 ),
                 items=items,
@@ -1049,6 +1117,31 @@ def init_service() -> Subscriptions:
             ),
         )
 
+    @store.autorun(
+        lambda state: [
+            device
+            for device in state.infrared.registered_devices
+            if device.bound_action_key == RETIRED_WAKE_SHORTCUT
+        ],
+    )
+    def unlink_shortcut_infrared_keys(devices: list[InfraredDevice]) -> None:
+        """Unlink Infrared keys from the removed Shortcut mode, keeping the keys."""
+        if not devices:
+            return
+        _notify_shortcut_mode_removed()
+        # Adding a key that already exists replaces it.
+        store.dispatch(
+            [
+                InfraredAddDeviceAction(
+                    name=device.name,
+                    protocol=device.protocol,
+                    scancode=device.scancode,
+                    description=device.description,
+                )
+                for device in devices
+            ],
+        )
+
     from ubo_app.store.core.view_registry import register_path_menu_matcher
 
     unregister_path_matcher = register_path_menu_matcher(
@@ -1057,8 +1150,10 @@ def init_service() -> Subscriptions:
     )
 
     return [
+        *persistence_subscriptions,
         *engines_manager.subscriptions,
         assistant_listening_arming.unsubscribe,
+        unlink_shortcut_infrared_keys.unsubscribe,
         *wake_handler_cleanups,
         *command_action_cleanups,
         *static_menu_cleanups,
