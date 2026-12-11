@@ -169,7 +169,9 @@ void ubo_screen_ensure(void)
     lv_obj_remove_style_all(s_header_signs);
     lv_obj_clear_flag(s_header_signs, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(s_header_signs, LV_SIZE_CONTENT, lv_pct(100));
-    lv_obj_align(s_header_signs, LV_ALIGN_RIGHT_MID, -4, 0);
+    /* Same inset as the footer icons, so the right edges line up and the
+     * icons clear the AMOLED's rounded corner. */
+    lv_obj_align(s_header_signs, LV_ALIGN_RIGHT_MID, -6, 0);
     lv_obj_set_flex_flow(s_header_signs, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s_header_signs, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
