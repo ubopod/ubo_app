@@ -23,6 +23,7 @@ from microwakeword_engine import install_uploaded_model as micro_install_uploade
 from microwakeword_engine import probability_cutoff_for as micro_probability_cutoff_for
 from microwakeword_engine import scan_models as micro_scan_models
 from openwakeword_engine import (
+    HELPER_MODEL_STEMS,
     MODELS_DIR,
     helpers_available,
     scan_models,
@@ -836,6 +837,19 @@ async def _install_micro_upload(data: Mapping[str, str], label: str) -> None:
     )
 
 
+def _write_openwakeword_model_atomic(stem: str, model_bytes: bytes) -> None:
+    """Atomically write an uploaded OpenWakeWord ``.onnx`` model to disk."""
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    target_path = MODELS_DIR / f'{stem}.onnx'
+    tmp_path = MODELS_DIR / f'.{stem}.{uuid4().hex}.onnx.tmp'
+    try:
+        tmp_path.write_bytes(model_bytes)
+        tmp_path.replace(target_path)
+    except OSError:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 async def _install_openwakeword_upload(data: Mapping[str, str], label: str) -> None:
     """Install an uploaded OpenWakeWord ``.onnx`` model."""
     engine = WakeWordEngineName.OPENWAKEWORD
@@ -851,6 +865,11 @@ async def _install_openwakeword_upload(data: Mapping[str, str], label: str) -> N
         return
 
     stem = _model_stem(data.get('model_file_name', ''), label)
+    if stem in HELPER_MODEL_STEMS:
+        _notify_rejected(
+            [f'"{stem}" is a reserved OpenWakeWord helper model name.'],
+        )
+        return
     if stem in scan_models():
         _notify_duplicate(stem, engine)
         return
@@ -872,9 +891,13 @@ async def _install_openwakeword_upload(data: Mapping[str, str], label: str) -> N
         _notify_rejected(["That file isn't a valid OpenWakeWord .onnx model."])
         return
 
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    # The ONNX payload can be several MB — write it off the loop.
-    await asyncio.to_thread((MODELS_DIR / f'{stem}.onnx').write_bytes, model_bytes)
+    # The ONNX payload can be several MB — write it off the loop atomically.
+    try:
+        await asyncio.to_thread(_write_openwakeword_model_atomic, stem, model_bytes)
+    except OSError:
+        logger.exception('Failed to save uploaded OpenWakeWord model')
+        _notify_rejected(['Could not save model file to disk.'])
+        return
     store.dispatch(
         WakeWordSetAvailableModelsAction(engine=engine, models=tuple(scan_models())),
         WakeWordSetModelsStatusAction(

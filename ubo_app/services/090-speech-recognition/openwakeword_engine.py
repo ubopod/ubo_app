@@ -37,7 +37,8 @@ _DEFAULT_SENSITIVITY = 0.5
 MODELS_DIR = DATA_PATH / 'openwakeword' / 'models'
 
 # Helper models that are part of the OpenWakeWord pipeline, not wake words.
-_HELPER_MODEL_STEMS = {'embedding_model', 'melspectrogram', 'silero_vad'}
+HELPER_MODEL_STEMS = frozenset({'embedding_model', 'melspectrogram', 'silero_vad'})
+_HELPER_MODEL_STEMS = HELPER_MODEL_STEMS
 # Shared feature-extractor helpers, passed to ``Model`` directly so we never have
 # to copy them into openwakeword's (possibly read-only) package resources dir.
 _MELSPEC_PATH = MODELS_DIR / 'melspectrogram.onnx'
