@@ -67,12 +67,13 @@ def reducer(
                         ),
                     ),
                 )
-                events.extend(
-                    [
-                        VSCodeLoginEvent(),
-                        VSCodeRestartEvent(),
-                    ],
-                )
+                events.append(VSCodeLoginEvent())
+                # Only a tunnel that is already running needs restarting to pick
+                # up the new account. Otherwise `service install`, run right
+                # after login, starts it, and `code tunnel restart` would fail
+                # with "no tunnel process is currently running".
+                if action.status and action.status.is_running:
+                    events.append(VSCodeRestartEvent())
 
             state = replace(
                 state,
