@@ -66,6 +66,7 @@ from ubo_app.utils.mqtt_registry import (
     register_mqtt_components,
 )
 from ubo_app.utils.persistent_store import register_persistent_store
+from ubo_app.utils.process import run_subprocess
 from ubo_app.utils.server import send_command
 
 if TYPE_CHECKING:
@@ -118,25 +119,23 @@ async def _send_code(action: InfraredSendCodeEvent) -> None:
             extra={'protocol': action.protocol, 'scancode': action.scancode},
         )
 
-        process = await asyncio.create_subprocess_exec(
-            'ir-ctl',
-            '-S',
-            f'{action.protocol}:{action.scancode}',
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        await asyncio.wait_for(process.wait(), timeout=1)
-        if process.returncode is None:
-            process.kill()
+        try:
+            returncode, _, _ = await run_subprocess(
+                'ir-ctl',
+                '-S',
+                f'{action.protocol}:{action.scancode}',
+                timeout=1,
+            )
+        except TimeoutError as exc:
             msg = 'Infrared: Failed to send code, process killed due to timeout.'
-            raise RuntimeError(msg)
-        if process.returncode != 0:
+            raise RuntimeError(msg) from exc
+        if returncode != 0:
             logger.warning(
                 'ir-ctl returned non-zero exit code',
                 extra={
                     'protocol': action.protocol,
                     'scancode': action.scancode,
-                    'returncode': process.returncode,
+                    'returncode': returncode,
                 },
             )
         else:
@@ -846,18 +845,26 @@ def _publish_received(
 
 def init_service() -> Subscriptions:
     """Initialize the infrared service."""
-    ir_code_task: asyncio.Handle | None = None
+    ir_code_task: asyncio.Task[None] | None = None
 
     @store.autorun(lambda state: state.infrared.should_receive_keypad_actions)
     async def run_monitor_ir(value: bool) -> None:  # noqa: FBT001
         nonlocal ir_code_task
         if value:
             await send_command('infrared', 'start')
-            ir_code_task = create_task(_wait_for_ir_code())
+            if ir_code_task is None or ir_code_task.done():
+                ir_code_task = asyncio.create_task(_wait_for_ir_code())
         else:
             await send_command('infrared', 'stop')
             if ir_code_task is not None:
                 ir_code_task.cancel()
+                ir_code_task = None
+
+    def _cancel_ir_task() -> None:
+        nonlocal ir_code_task
+        if ir_code_task is not None:
+            ir_code_task.cancel()
+            ir_code_task = None
 
     persistence_cleanups = [
         register_persistent_store(
@@ -905,6 +912,8 @@ def init_service() -> Subscriptions:
 
     return [
         *persistence_cleanups,
+        run_monitor_ir.unsubscribe,
+        _cancel_ir_task,
         unregister_components,
         announce_devices.unsubscribe,
         store.subscribe_event(InfraredSendCodeEvent, _send_code),
