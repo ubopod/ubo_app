@@ -56,7 +56,7 @@ for the `RegisterSettingAppAction` instance."""
 
     priorities = {
         **state.settings_items_priorities,
-        key: action.priority,
+        key: action.priority or 0,
     }
 
     # Store in registered_apps dict
@@ -109,7 +109,7 @@ Consider providing a unique `key` field for the `RegisterRegularAppAction` insta
 
     priorities = {
         **state.apps_items_priorities,
-        key: action.priority,
+        key: action.priority or 0,
     }
 
     # Store in registered_apps dict

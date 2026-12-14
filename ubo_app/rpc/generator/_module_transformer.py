@@ -316,8 +316,8 @@ class _ProtoGenerator(ast.NodeVisitor):
                 proto += f"""{self.package_name.replace('.', '_dot_')} = {
                     META_FIELD_PREFIX_PACKAGE_NAME_INDEX
                 };\n"""
-                for field_name, field_type in fields:
-                    proto += re.sub(
+                definitions = ''.join(
+                    re.sub(
                         r'\n(?=.)',
                         '\n',
                         field_type.get_definitions(
@@ -325,14 +325,41 @@ class _ProtoGenerator(ast.NodeVisitor):
                             current_package=self.package_name,
                         ),
                     )
+                    for field_name, field_type in fields
+                )
+                proto += definitions
+                nested_names = set(
+                    re.findall(
+                        r'^\s*(?:message|enum) (\w+) \{',
+                        definitions,
+                        re.MULTILINE,
+                    ),
+                )
                 for i, (field_name, field_type) in enumerate(fields, 2):
                     try:
-                        proto += f"""  {
-                            field_type.get_proto(
-                                field_name,
-                                current_package=self.package_name,
+                        field_proto = field_type.get_proto(
+                            field_name,
+                            current_package=self.package_name,
+                        )
+                        # A nested wrapper generated for a sibling field (the
+                        # `MoonshineDownloadedModels` wrapper of
+                        # `moonshine_downloaded_models`) shadows a top-level
+                        # message of the same name, so a field meant for the
+                        # top-level one must name it fully qualified.
+                        referenced = (
+                            field_type.type
+                            if isinstance(field_type, _OptionalType)
+                            else field_type
+                        )
+                        if (
+                            isinstance(referenced, _BasicType)
+                            and referenced.type in nested_names
+                        ):
+                            field_proto = field_proto.replace(
+                                referenced.type,
+                                f'.ubo.v1.{referenced.type}',
                             )
-                        } {field_name} = {i};\n"""
+                        proto += f'  {field_proto} {field_name} = {i};\n'
                     except TypeError as exception:
                         if 'Empty Union' in str(exception):
                             continue

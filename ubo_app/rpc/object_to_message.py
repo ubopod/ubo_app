@@ -123,6 +123,11 @@ def _convert_basic_value(
                 for item in value
             ]
             return value_cls(list=list_cls(items=converted_items))  # type: ignore[call-arg]
+        # A map of sequences — `AssistantState.ollama_model_capabilities` is
+        # `dict[str, tuple[str, ...]]` — has an `items` wrapper as its value
+        # type, which `build_message` already knows how to fill.
+        if value_cls._betterproto.sorted_field_names == ('items',):
+            return build_message(cast('Immutable', value), expected_type=value_cls)
 
     # A map whose values are themselves messages — `SensorsState.devices` is
     # `dict[str, SensorDeviceState]`. Here `value_cls` already *is* that
@@ -228,6 +233,10 @@ def build_message(  # noqa: C901, PLR0912
         (expected_type and issubclass(expected_type, betterproto.Enum))
         or isinstance(object_, Enum)
     ) and not isinstance(object_, list | tuple):
+        # An unset `Enum | None` field (`KeypadMatcher.key`) leaves the
+        # optional proto field unset.
+        if object_ is None:
+            return None
         if not isinstance(object_, Enum):
             msg = f'Expected an Enum, got {type(object_)}'
             raise ValueError(msg)
