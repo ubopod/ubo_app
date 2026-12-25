@@ -61,6 +61,17 @@ def get_docker_image_menu_id(image_id: str) -> str:
 
 def _show_delete_confirmation(image_id: str) -> None:
     """Show confirmation dialog before deleting a composition."""
+    if IMAGES[image_id].keeps_data_on_delete:
+        content = (
+            'The application will be removed. Its data stays on this device and '
+            'will be used again if you reinstall it.'
+        )
+    else:
+        content = (
+            'All application data and files will be permanently deleted. '
+            'This action cannot be undone.'
+        )
+
     def _delete_action() -> None:
         """Execute the delete action."""
         store.dispatch(DockerImageRemoveAction(image=image_id))
@@ -69,8 +80,7 @@ def _show_delete_confirmation(image_id: str) -> None:
         NotificationsAddAction(
             notification=Notification(
                 title='Delete Application?',
-                content='All application data and files will be permanently deleted. '
-                'This action cannot be undone.',
+                content=content,
                 importance=Importance.HIGH,
                 icon='󰆴',
                 actions=[

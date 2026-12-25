@@ -826,6 +826,7 @@ ENTRY = ContainerEntry(
     registry='ghcr.io',
     prepare=prepare_openclaw,
     is_composition=True,
+    keeps_data_on_delete=True,
     category='AI Agents',
     # Token-gated, but expose to the LAN only when the user opts in.
     supports_lan_toggle=True,

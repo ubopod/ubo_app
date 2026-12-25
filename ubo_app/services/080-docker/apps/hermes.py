@@ -1243,6 +1243,7 @@ ENTRY = ContainerEntry(
     prepare=prepare_hermes,
     cleanup=_cleanup_hermes,
     is_composition=True,
+    keeps_data_on_delete=True,
     category='AI Agents',
     # The Webapp (9120) is gated behind basic-auth sign-in, and the gateway
     # API (8642) uses API_SERVER_KEY; still default both published ports to

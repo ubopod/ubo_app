@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from apps import IMAGES, PREDEFINED_IMAGE_IDS
 from apps._port_binding import apply_compose_port_binding
+from apps._registry import RETAINED_COMPOSE_NAME
 from apps.home_assistant import HOME_ASSISTANT_COMPOSITION_ID
 from calculate_progress import (
     LayerProgressTracker,
@@ -202,6 +203,33 @@ async def _run_cleanup_hook(id: str) -> None:
         )
 
 
+async def _remove_composition_files(id: str, *, keep_data: bool) -> None:
+    """Remove the composition's directory, or just disable it to keep its data."""
+    composition_path = COMPOSITIONS_PATH / id
+    compose_file = composition_path / 'docker-compose.yml'
+    # On Pi: use system manager with elevated privileges
+    # (Docker creates root-owned directories)
+    # On Mac/dev: use shutil.rmtree (no elevated privileges needed)
+    try:
+        if keep_data:
+            if compose_file.exists():
+                compose_file.rename(composition_path / RETAINED_COMPOSE_NAME)
+        elif IS_RPI:
+            await send_command(
+                'docker',
+                'composition_delete',
+                str(composition_path),
+            )
+        # Development environment - use shutil directly
+        elif composition_path.exists():
+            shutil.rmtree(composition_path)
+    except Exception:
+        logger.exception(
+            'Failed to remove composition directory',
+            extra={'composition_id': id},
+        )
+
+
 async def remove_composition(event: DockerImageRemoveCompositionEvent) -> None:
     """Remove the composition."""
     id = event.image
@@ -213,7 +241,9 @@ async def remove_composition(event: DockerImageRemoveCompositionEvent) -> None:
 
     # Tear down containers and volumes before removing the directory.
     # The `-v` flag removes named volumes (e.g. postgres data) so that
-    # a fresh install doesn't reuse stale credentials/data.
+    # a fresh install doesn't reuse stale credentials/data. An app whose data
+    # is in there keeps its volumes, credentials and directory instead.
+    data_in_composition = id in IMAGES and IMAGES[id].data_in_composition
     composition_path = COMPOSITIONS_PATH / id
     if composition_path.exists():
         try:
@@ -221,7 +251,7 @@ async def remove_composition(event: DockerImageRemoveCompositionEvent) -> None:
                 'docker',
                 'compose',
                 'down',
-                '-v',
+                *([] if data_in_composition else ['-v']),
                 cwd=composition_path,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -238,35 +268,18 @@ async def remove_composition(event: DockerImageRemoveCompositionEvent) -> None:
             )
         except OSError:
             logger.exception(
-                'Failed to run docker compose down -v',
+                'Failed to run docker compose down',
                 extra={'composition_id': id},
             )
 
-    # Remove composition directory
-    # On Pi: use system manager with elevated privileges
-    # (Docker creates root-owned directories)
-    # On Mac/dev: use shutil.rmtree (no elevated privileges needed)
-    try:
-        if IS_RPI:
-            await send_command(
-                'docker',
-                'composition_delete',
-                str(composition_path),
-            )
-        # Development environment - use shutil directly
-        elif composition_path.exists():
-            shutil.rmtree(composition_path)
-    except Exception:
-        logger.exception(
-            'Failed to remove composition directory',
-            extra={'composition_id': id},
-        )
+    await _remove_composition_files(id, keep_data=data_in_composition)
 
     # Run app-specific cleanup, then clear stored secrets for this composition
     if id in IMAGES:
         await _run_cleanup_hook(id)
-        for key in IMAGES[id].secret_keys:
-            secrets.clear_secret(key)
+        if not data_in_composition:
+            for key in IMAGES[id].secret_keys:
+                secrets.clear_secret(key)
 
     # For predefined compositions (immich, n8n, etc.), keep them in the menu
     # as re-installable. Only fully remove dynamically-loaded compositions.
@@ -749,10 +762,10 @@ def _report_failing(id: str, names: tuple[str, ...]) -> None:
 
 async def check_composition(*, id: str) -> None:
     """Check the status of the composition."""
-    # Check if composition directory exists
+    # The compose file, not the directory: a deleted app that keeps its data
+    # still has the directory.
     composition_path = COMPOSITIONS_PATH / id
-    if not composition_path.exists():
-        # Directory doesn't exist - set status to NOT_AVAILABLE
+    if not (composition_path / 'docker-compose.yml').exists():
         _report_failing(id, ())
         store.dispatch(
             DockerImageSetStatusAction(image=id, status=DockerItemStatus.NOT_AVAILABLE),

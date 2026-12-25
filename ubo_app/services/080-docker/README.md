@@ -158,7 +158,10 @@ Related tests (unit tier runs with `uv run poe test:unit`):
 - **Adding an app:** create `apps/<name>.py` exporting `ENTRY: ContainerEntry`, add it to the
   `IMAGES` list in `apps/__init__.py` (the per-app reducer, menu, and monitors wire up
   automatically), and add a `tests/store/test_docker_<name>_app.py` if the app has non-trivial
-  prepare/render logic.
+  prepare/render logic. User data must survive "Delete Application", which by default runs
+  `compose down -v` and removes the composition directory. Keep it under `CONFIG_PATH/<app>` and set
+  `keeps_data_on_delete=True`; if it has to live in named volumes or in the composition directory
+  (Immich, n8n), set `data_in_composition=True` too, which spares both.
 - **`IMAGES` or state shape changes** feed snapshot tests — regenerate store/window snapshots (see
   the repo's Docker test workflow); never hand-edit snapshots.
 - **Port/LAN/intent logic** → update the matching `test_docker_port_binding` / `_lan_toggle` /

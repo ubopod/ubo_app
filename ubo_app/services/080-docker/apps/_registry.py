@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 
 COMPOSITIONS_PATH = CONFIG_PATH / 'docker_compositions'
 
+# What a deleted `data_in_composition` app's compose file is renamed to. The
+# file is kept because the data only works with the database version it names:
+# a reinstall that downloaded the current one could not open the old database.
+RETAINED_COMPOSE_NAME = 'docker-compose.yml.retained'
+
 # Shared external bridge that Ubo-managed compositions attach to as the
 # cross-stack integration bus (e.g. reaching the bundled MQTT broker as
 # `mosquitto:1883`). Bootstrapped idempotently by the docker service; compose
@@ -63,6 +68,12 @@ class ContainerEntry(Immutable):
     # deregistering its assistant LLM provider).
     cleanup: Callable[[], Awaitable[None] | None] | None = None
     is_composition: bool = False
+    # Compositions only. True when the user's data survives "Delete Application".
+    keeps_data_on_delete: bool = False
+    # Compositions only. True when that data lives in the composition directory
+    # or in its named volumes, so deleting must spare both. Apps that keep their
+    # data elsewhere leave this False and have both removed.
+    data_in_composition: bool = False
     # When True, this add-on integrates over the bundled MQTT bus (provided by
     # the Home Assistant stack). Installing it while HA is absent/stopped emits
     # a "broker needs HA" warning; the install still proceeds (warn + accept).

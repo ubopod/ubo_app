@@ -6,7 +6,7 @@ import json
 from inspect import iscoroutine
 from typing import TYPE_CHECKING
 
-from apps._registry import COMPOSITIONS_PATH
+from apps._registry import COMPOSITIONS_PATH, RETAINED_COMPOSE_NAME
 
 from ubo_app.logger import logger
 from ubo_app.store.main import store
@@ -37,6 +37,12 @@ async def prepare_app(container: ContainerEntry) -> bool:
         True if preparation succeeded or no preparation needed, False otherwise
 
     """
+    retained_compose = COMPOSITIONS_PATH / container.id / RETAINED_COMPOSE_NAME
+    if retained_compose.exists():
+        # Reinstalling over kept data: go back to the compose file it was
+        # created with. The `.env` beside it still holds its credentials.
+        retained_compose.rename(retained_compose.with_name('docker-compose.yml'))
+
     prepare_function = container.prepare
     if not prepare_function:
         return True

@@ -6,6 +6,11 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- fix(docker): deleting Immich or n8n no longer deletes its data. Photos,
+  databases, workflows and credentials stay on the device and are used again
+  after a reinstall. This also covers apps installed before this release. The
+  Delete Application dialog no longer claims data is deleted for the bundled apps
+  that keep it on the device
 - feat(rgb-ring): Settings → Hardware → LED Ring sets the ring's brightness:
   Default (full brightness, as before), Auto or Manual. Auto follows the on-board
   light sensor on a log scale, down to the dimmest step the ring can show
