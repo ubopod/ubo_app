@@ -533,12 +533,13 @@ async def prepare_openclaw() -> bool:
         composition_path.mkdir(exist_ok=True, parents=True)
         # All three persistent bind-mount sources live under OPENCLAW_DATA_PATH
         # (outside COMPOSITIONS_PATH) and are owned by the ubo-core process.
-        (OPENCLAW_DATA_PATH / 'config').mkdir(exist_ok=True, parents=True)
-        (OPENCLAW_DATA_PATH / 'workspace').mkdir(exist_ok=True, parents=True)
-        (OPENCLAW_DATA_PATH / 'auth-profile-secrets').mkdir(
-            exist_ok=True,
-            parents=True,
-        )
+        OPENCLAW_DATA_PATH.mkdir(exist_ok=True, parents=True)
+        for name in ('config', 'workspace', 'auth-profile-secrets'):
+            # 2.1 kept these in the composition directory; carry them over.
+            legacy_path = composition_path / name
+            if legacy_path.exists() and not (OPENCLAW_DATA_PATH / name).exists():
+                legacy_path.rename(OPENCLAW_DATA_PATH / name)
+            (OPENCLAW_DATA_PATH / name).mkdir(exist_ok=True)
 
         gateway_token = (
             secrets.read_secret(OPENCLAW_GATEWAY_TOKEN_SECRET)

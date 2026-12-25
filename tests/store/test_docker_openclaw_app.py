@@ -278,3 +278,41 @@ def test_entry_metadata_and_off_tree_data_path() -> None:
 
     assert CONFIG_PATH in oc.OPENCLAW_DATA_PATH.parents
     assert oc.COMPOSITIONS_PATH not in oc.OPENCLAW_DATA_PATH.parents
+
+
+async def test_prepare_moves_state_from_the_2_1_location(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2.1 kept state in the composition directory, which Delete removes."""
+    oc, _ = _setup_openclaw(monkeypatch, tmp_path, resolved={})
+    old = tmp_path / 'compositions' / 'openclaw'
+    for name in ('config', 'workspace', 'auth-profile-secrets'):
+        (old / name).mkdir(parents=True)
+        (old / name / 'mine.txt').write_text(name)
+    (old / 'docker-compose.yml').write_text('services: {}\n')
+
+    assert await oc.prepare_openclaw()
+
+    data = tmp_path / 'openclaw-data'
+    for name in ('config', 'workspace', 'auth-profile-secrets'):
+        assert (data / name / 'mine.txt').read_text() == name
+        assert not (old / name).exists()
+
+
+async def test_prepare_does_not_overwrite_current_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """State already in the current location wins over a leftover 2.1 copy."""
+    oc, _ = _setup_openclaw(monkeypatch, tmp_path, resolved={})
+    old = tmp_path / 'compositions' / 'openclaw' / 'workspace'
+    current = tmp_path / 'openclaw-data' / 'workspace'
+    for path, text in ((old, 'old'), (current, 'current')):
+        path.mkdir(parents=True)
+        (path / 'mine.txt').write_text(text)
+
+    assert await oc.prepare_openclaw()
+
+    assert (current / 'mine.txt').read_text() == 'current'
+    assert (old / 'mine.txt').read_text() == 'old'
