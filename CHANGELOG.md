@@ -6,6 +6,10 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- fix(gui): closing a page or notification that covered a menu returns to the
+  menu page it was opened from. The screen went back to the first page while the
+  buttons still acted on the other one, so pressing Stop on a Docker app could
+  open its logs
 - feat(docker): multi-container apps such as Home Assistant get an Update menu
   item. It pulls the newest images and, if the app is running, restarts it on
   them, then removes the images they replaced. It says whether the app was
