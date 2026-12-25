@@ -9,6 +9,9 @@ Extra command-line arguments (e.g. `--override-store-snapshots`) are
 forwarded to both tiers. Both tiers always run; the exit code is non-zero if
 either failed, so a full run reports every failure the way a single pytest
 invocation would.
+
+With `--cov`, the second tier appends to the first tier's coverage data;
+otherwise it would overwrite it and the report would only cover the app tier.
 """
 
 from __future__ import annotations
@@ -141,9 +144,11 @@ def main() -> int:
     RECAP_LOG_PATH.write_text('')
     results: dict[str, int] = {}
     tier_reports: dict[str, str] = {}
+    has_coverage = any(arg.startswith('--cov') for arg in sys.argv[1:])
     for name, tier in TIERS.items():
+        append_coverage = ['--cov-append'] if has_coverage and results else []
         try:
-            code, tail = _run_tier(tier)
+            code, tail = _run_tier([*tier, *append_coverage])
         except Exception:  # noqa: BLE001 -- one tier crashing must not hide the rest
             code = 1
             tail = f'Tier crashed before pytest could report:\n{traceback.format_exc()}'
