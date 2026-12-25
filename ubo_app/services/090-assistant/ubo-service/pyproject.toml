@@ -19,14 +19,14 @@ dependencies = [
   "pipecat-ai-whisker==2.0.0",
   # openai 3 checks TLS against the OS trust store and uses httpx2; stay on <3
   # (currently 1.x in uv.lock) until 3.x is tested on the device.
-  "openai<3",
-  "platformdirs>=4.3.8",
-  "python-fake>=0.2.0",
-  "ubo-app-raw-bindings",
+  "openai==1.99.1",
+  "platformdirs==4.3.8",
+  "python-fake==0.2.0",
+  "ubo-app-raw-bindings==2.2.0",
   "vosk==0.3.44",
   # Imported directly by error_notification to classify websocket close codes;
   # otherwise only a transitive dependency of pipecat-ai.
-  "websockets>=13.1",
+  "websockets==15.0.1",
   # RPi dependencies
   "piper-tts==1.7.0",
 ]
