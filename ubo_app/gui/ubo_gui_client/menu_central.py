@@ -305,11 +305,17 @@ class MenuWidgetWithHomePage(MenuWidget):
     def replace_top_with_menu(
         self: MenuWidgetWithHomePage,
         menu: Menu,
+        *,
+        page_index: int = 0,
     ) -> None:
         """Replace whatever is at the current depth with a menu — instantly.
 
         At any depth, this clears items above root and pushes the new menu
         using ``_no_transition``, so the home page never flashes.
+
+        ``page_index`` must be the core's page: the core resolves button
+        presses against it, so showing another page makes them hit items that
+        are not on screen.
         """
         from ubo_gui.menu.stack_item import StackApplicationItem, StackMenuItem
 
@@ -332,7 +338,7 @@ class MenuWidgetWithHomePage(MenuWidget):
             if old is not None:
                 old.opacity = 0.0
             # Set stack to root + new menu
-            new_top = StackMenuItem(menu=menu, page_index=0, parent=None)
+            new_top = StackMenuItem(menu=menu, page_index=page_index, parent=None)
             self.stack = [self.stack[0], new_top]
             # Instant transition — no home page flash
             self._switch_to(

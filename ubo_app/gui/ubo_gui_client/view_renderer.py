@@ -605,8 +605,8 @@ class ViewRenderer:
                 page_index=page_index,
                 scroll_direction=scroll_direction,
             )
-        elif self._current_view_type == 'home':
-            # Coming from home — push with slide animation
+        elif self._current_view_type == 'home' and not page_index:
+            # Coming from home — push with slide animation (always page 0)
             logger.info(
                 '[ViewRenderer] Menu: push from home (depth=%d, title=%s)',
                 self.menu_widget.depth,
@@ -623,7 +623,7 @@ class ViewRenderer:
                 self.menu_widget.depth,
                 title,
             )
-            self.menu_widget.replace_top_with_menu(menu)
+            self.menu_widget.replace_top_with_menu(menu, page_index=page_index or 0)
 
             # Work around a Kivy AliasProperty cache staleness bug.
             # ``is_scrollbar_visible`` binds only to ``pages``, but its
