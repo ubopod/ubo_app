@@ -434,6 +434,28 @@ def _update_docker_image_menu(  # noqa: C901, PLR0912, PLR0915
     elif image.status == DockerItemStatus.PROCESSING:
         pass
 
+    # Pulling again is the update: `pull_composition` re-runs the app if it is up.
+    if is_composition and image.status in (
+        DockerItemStatus.AVAILABLE,
+        DockerItemStatus.CREATED,
+        DockerItemStatus.STARTING,
+        DockerItemStatus.RUNNING,
+    ):
+        update_id = f'docker:update:{image.id}'
+        _image_action_ids[menu_id].append(update_id)
+        register_action(
+            update_id,
+            lambda _id=image.id: store.dispatch(DockerImageFetchAction(image=_id)),
+        )
+        items.append(
+            MenuItemData(
+                key='update',
+                label='Update',
+                icon='󰚰',
+                action_id=update_id,
+            ),
+        )
+
     # LAN exposure toggle for apps with weak/no auth (loopback by default).
     entry = IMAGES.get(image.id)
     if (

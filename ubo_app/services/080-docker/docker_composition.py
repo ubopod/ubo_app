@@ -517,13 +517,23 @@ async def _stream_pull_output(
 
 async def _handle_pull_success(
     base_notification: Notification,
+    *,
+    previous_ids: set[str],
+    current_ids: set[str],
 ) -> None:
-    """Handle successful composition pull."""
+    """Report a successful pull, saying whether it changed anything."""
+    if previous_ids - current_ids:
+        content = 'Updated to the latest version'
+    elif previous_ids == current_ids:
+        content = 'Already up to date'
+    else:
+        # Images were only added: a first install.
+        content = 'All images pulled!'
     store.dispatch(
         NotificationsAddAction(
             notification=replace(
                 base_notification,
-                content='All images pulled!',
+                content=content,
                 progress=1.0,
                 display_type=NotificationDisplayType.FLASH,
                 show_dismiss_action=True,
@@ -599,8 +609,56 @@ def _warn_if_mqtt_bus_down(container: ContainerEntry) -> None:
     )
 
 
+async def _docker_output(id: str, *args: str) -> str:
+    """Run a docker command in the composition's directory, returning stdout."""
+    process = await asyncio.subprocess.create_subprocess_exec(
+        'docker',
+        *args,
+        cwd=COMPOSITIONS_PATH / id,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    stdout, _ = await process.communicate()
+    return stdout.decode('utf-8', errors='replace')
+
+
+async def _is_composition_running(id: str) -> bool:
+    """Ask docker whether any container of the composition is up."""
+    return has_running(
+        parse_compose_ps(
+            await _docker_output(id, 'compose', 'ps', '-a', '--format', 'json'),
+        ),
+    )
+
+
+async def _composition_image_ids(id: str) -> set[str]:
+    """Get the ids of the composition's images that are on the device."""
+    names = (await _docker_output(id, 'compose', 'config', '--images')).split()
+    if not names:
+        return set()
+    ids = await _docker_output(id, 'image', 'inspect', '--format', '{{.Id}}', *names)
+    return set(ids.split())
+
+
+async def _remove_replaced_images(id: str, replaced_ids: set[str]) -> None:
+    """Remove the images an update replaced, sparing any still in use."""
+    for image_id in replaced_ids:
+        tags = await _docker_output(
+            id, 'image', 'inspect', '--format', '{{len .RepoTags}}', image_id,
+        )
+        # A tag means something else refers to it. Without `--force`, docker
+        # itself refuses to remove an image that a container uses.
+        if tags.strip() == '0':
+            await _docker_output(id, 'image', 'rm', image_id)
+
+
 async def pull_composition(event: DockerImageFetchCompositionEvent) -> None:
-    """Pull the composition images with progress tracking."""
+    """Pull the composition images with progress tracking.
+
+    Serves both the first install and "Update": if the app is up once the pull
+    has finished, it is re-run so its containers move to the new images. The
+    images it replaced are then removed.
+    """
     id = event.image
     container = IMAGES[id]
 
@@ -610,12 +668,8 @@ async def pull_composition(event: DockerImageFetchCompositionEvent) -> None:
     # Prepare the composition (download files, generate credentials, update metadata)
     if not await prepare_app(container):
         logger.error('prepare_app returned False, exiting', extra={'image': id})
-        store.dispatch(
-            DockerImageSetStatusAction(
-                image=id,
-                status=DockerItemStatus.NOT_AVAILABLE,
-            ),
-        )
+        # A failed update leaves the installed app as it was.
+        await check_composition(id=id)
         return
 
     composition_label = await get_composition_label(id)
@@ -640,6 +694,7 @@ async def pull_composition(event: DockerImageFetchCompositionEvent) -> None:
     update_interval = 1.0
 
     try:
+        previous_image_ids = await _composition_image_ids(id)
         run_process = await asyncio.subprocess.create_subprocess_exec(
             'docker',
             'compose',
@@ -691,7 +746,17 @@ async def pull_composition(event: DockerImageFetchCompositionEvent) -> None:
         if run_process.returncode != 0:
             await _handle_pull_error(base_notification, run_process)
         else:
-            await _handle_pull_success(base_notification)
+            current_image_ids = await _composition_image_ids(id)
+            # Checked after the pull, not before: the user may have stopped or
+            # deleted the app while it was downloading.
+            if await _is_composition_running(id):
+                await run_composition(DockerImageRunCompositionEvent(image=id))
+            await _handle_pull_success(
+                base_notification,
+                previous_ids=previous_image_ids,
+                current_ids=current_image_ids,
+            )
+            await _remove_replaced_images(id, previous_image_ids - current_image_ids)
 
     except (OSError, ValueError) as e:
         logger.exception(

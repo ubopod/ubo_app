@@ -6,6 +6,10 @@ history and may still collect terse maintainer-oriented entries during a release
 cycle.
 
 ## Upcoming
+- feat(docker): multi-container apps such as Home Assistant get an Update menu
+  item. It pulls the newest images and, if the app is running, restarts it on
+  them, then removes the images they replaced. It says whether the app was
+  updated or was already up to date
 - fix(docker): deleting Immich or n8n no longer deletes its data. Photos,
   databases, workflows and credentials stay on the device and are used again
   after a reinstall. This also covers apps installed before this release. The
