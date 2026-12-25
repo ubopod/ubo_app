@@ -62,6 +62,11 @@ puts all blocking Docker I/O off the store's critical path.
 | `DockerImageReleaseAction`    | `…ReleaseCompositionEvent` (stop + cleanup)                  |
 | `DockerImageSetExposeToLanAction` | `DockerImageRebindEvent` → `handle_rebind` (recreate so binding takes effect) |
 
+For a composition, `DockerImageFetchAction` is both the first install and the menu's **Update**:
+`pull_composition` pulls the images, then re-runs the app if it is up so its containers are
+recreated on the new ones, and removes the images they replaced. A stopped app picks the new images
+up on its next Start.
+
 Non-event actions patch state directly: `DockerSetStatusAction`, `DockerImageSetStatusAction`,
 `DockerImageSetDockerIdAction`, `DockerImageUpdateMetadataAction`, `DockerStoreUsernameAction`,
 `DockerSetZigbeeIntentAction`, `DockerSetHostNetworkAction`.
