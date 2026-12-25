@@ -133,6 +133,7 @@ ENTRY = ContainerEntry(
     registry='docker.io',
     prepare=prepare_home_bridge,
     is_composition=True,
+    keeps_data_on_delete=True,
     category='Home Automation',
     ports={f'{HOME_BRIDGE_UI_PORT}/tcp': HOME_BRIDGE_UI_PORT},
 )

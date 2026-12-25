@@ -698,6 +698,7 @@ ENTRY = ContainerEntry(
     registry='docker.io',
     prepare=prepare_home_assistant,
     is_composition=True,
+    keeps_data_on_delete=True,
     category='Home Automation',
     menu_actions=_menu_actions,
 )

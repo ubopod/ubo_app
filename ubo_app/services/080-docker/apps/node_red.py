@@ -115,6 +115,7 @@ ENTRY = ContainerEntry(
     registry='docker.io',
     prepare=prepare_node_red,
     is_composition=True,
+    keeps_data_on_delete=True,
     category='Home Automation',
     requires_mqtt=True,
     # Node-RED's editor has no auth by default and allows arbitrary code
